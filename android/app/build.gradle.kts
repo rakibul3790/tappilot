@@ -7,8 +7,8 @@ plugins {
 val appName = "TapPilot"
 val appId = "com.rakib.tappilot"
 val defaultRelay = "https://relay.example.com"
-val appVersion = "1.0.0"
-val appVersionCode = 1
+val appVersion = "1.0.1"
+val appVersionCode = 2
 // ======================================================
 
 android {
