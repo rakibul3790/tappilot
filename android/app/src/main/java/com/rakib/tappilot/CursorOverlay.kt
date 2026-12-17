@@ -5,7 +5,6 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -20,23 +19,20 @@ import android.view.WindowManager
 import android.view.animation.PathInterpolator
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import kotlin.math.abs
 import kotlin.math.hypot
 
 /**
- * The AI's visible cursor (Control mode only): glides to the target, shows the AI's name,
- * leaves a dotted trail and a ripple on each tap. It never takes touches.
+ * The AI's live cursor (Control mode only): stays on screen the whole time Control is on,
+ * glides along a soft curve with a fading trail, shows the AI's name and a ripple on each tap.
+ * It never takes touches.
  */
 object CursorOverlay {
     private val main = Handler(Looper.getMainLooper())
     private var svc: PhoneAccessibilityService? = null
     private var view: CursorView? = null
-    private val fade = Runnable { view?.fadeOut() }
-
     fun attach(s: PhoneAccessibilityService) { svc = s }
 
     fun detach() {
-        main.removeCallbacks(fade)
         remove()
         svc = null
     }
@@ -79,7 +75,6 @@ object CursorOverlay {
         val latch = CountDownLatch(1)
         var ms = 0L
         main.post {
-            main.removeCallbacks(fade)
             val v = ensure()
             if (v == null) { latch.countDown(); return@post }
             ms = v.glide(x.toFloat(), y.toFloat(), ai)
@@ -95,10 +90,16 @@ object CursorOverlay {
         main.post { view?.ripple(x.toFloat(), y.toFloat(), long) }
     }
 
+    /** Show the cursor (at its last spot, or the screen middle the first time). It stays while Control is on. */
+    fun present(ai: String) {
+        if (!enabled() || svc == null) return
+        main.post { ensure()?.present(ai) }
+    }
+
+    /** After a command the cursor stays where it is: it never fades while Control is on. */
     fun idle() {
         main.post {
-            main.removeCallbacks(fade)
-            main.postDelayed(fade, 2500)
+            if (!enabled()) remove() else view?.settle()
         }
     }
 
@@ -124,16 +125,20 @@ object CursorOverlay {
         private fun px(v: Float) = v * d
         private var x = -1f
         private var y = -1f
-        private var fromX = 0f
-        private var fromY = 0f
         private var ai = "AI"
         private var alphaK = 0f
+        private var press = 0f          // 0..1, pointer squeezes a little on a tap
+        private var moving = false
+        // comet trail: x, y, time
         private val trail = ArrayList<FloatArray>()
+        private val trailMs = 380f
         private var rippleX = 0f
         private var rippleY = 0f
         private var rippleAt = 0L
         private var rippleLong = false
         private var anim: ValueAnimator? = null
+        private var fadeIn: ValueAnimator? = null
+        private val born = SystemClock.uptimeMillis()
 
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
         private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
@@ -149,29 +154,60 @@ object CursorOverlay {
             }
         }
 
-        /** Returns how long the glide takes. */
+        private fun screenW() = if (width > 0) width.toFloat() else resources.displayMetrics.widthPixels.toFloat()
+        private fun screenH() = if (height > 0) height.toFloat() else resources.displayMetrics.heightPixels.toFloat()
+
+        private fun appear() {
+            if (alphaK >= 0.99f || fadeIn?.isRunning == true) return
+            fadeIn = ValueAnimator.ofFloat(alphaK, 1f).apply {
+                duration = 260
+                addUpdateListener { alphaK = it.animatedValue as Float; invalidate() }
+                start()
+            }
+        }
+
+        fun present(name: String) {
+            ai = name
+            if (x < 0) { x = screenW() / 2f; y = screenH() / 2f }
+            appear()
+            invalidate()
+        }
+
+        fun settle() { appear(); invalidate() }
+
+        /** Glide along a soft curve, like a hand moving a mouse. Returns how long it takes. */
         fun glide(tx: Float, ty: Float, name: String): Long {
             ai = name
             anim?.cancel()
-            if (x < 0) {
-                // First appearance: start a little below-left of the target.
-                x = tx - px(60f); y = ty + px(90f)
-            }
-            fromX = x; fromY = y
-            val dist = hypot(tx - fromX, ty - fromY)
-            val ms = (260 + dist / d * 0.6f).toLong().coerceIn(260, 650)
-            trail.clear()
-            alphaK = 1f
+            if (x < 0) { x = screenW() / 2f; y = screenH() / 2f }
+            appear()
+            val fx = x
+            val fy = y
+            val dx = tx - fx
+            val dy = ty - fy
+            val dist = hypot(dx, dy)
+            if (dist < px(2f)) { x = tx; y = ty; invalidate(); return 0 }
+            // Control point: off to one side of the straight line, so the path bends.
+            val bend = (dist * 0.22f).coerceAtMost(px(140f))
+            val side = if (dx >= 0) -1f else 1f
+            val cx = (fx + tx) / 2f + (-dy / dist) * bend * side
+            val cy = (fy + ty) / 2f + (dx / dist) * bend * side
+            val ms = (380 + dist / d * 0.7f).toLong().coerceIn(380, 950)
+            moving = true
             anim = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = ms
-                interpolator = PathInterpolator(0.3f, 0f, 0.15f, 1f)
+                interpolator = PathInterpolator(0.45f, 0f, 0.2f, 1f)
                 addUpdateListener {
-                    val f = it.animatedValue as Float
-                    x = fromX + (tx - fromX) * f
-                    y = fromY + (ty - fromY) * f
-                    if (trail.isEmpty() || hypot(trail.last()[0] - x, trail.last()[1] - y) > px(9f)) trail.add(floatArrayOf(x, y))
+                    val t = it.animatedValue as Float
+                    val u = 1f - t
+                    x = u * u * fx + 2 * u * t * cx + t * t * tx
+                    y = u * u * fy + 2 * u * t * cy + t * t * ty
+                    trail.add(floatArrayOf(x, y, SystemClock.uptimeMillis().toFloat()))
                     invalidate()
                 }
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(a: android.animation.Animator) { moving = false; invalidate() }
+                })
             }
             anim?.start()
             return ms
@@ -180,37 +216,42 @@ object CursorOverlay {
         fun ripple(rx: Float, ry: Float, long: Boolean) {
             rippleX = rx; rippleY = ry; rippleLong = long
             rippleAt = SystemClock.uptimeMillis()
-            alphaK = 1f
-            invalidate()
-        }
-
-        fun fadeOut() {
-            ValueAnimator.ofFloat(alphaK, 0f).apply {
-                duration = 350
-                addUpdateListener { alphaK = it.animatedValue as Float; invalidate() }
+            appear()
+            ValueAnimator.ofFloat(0f, 1f, 0f).apply {
+                duration = if (long) 700 else 260
+                addUpdateListener { press = it.animatedValue as Float; invalidate() }
                 start()
             }
-            trail.clear()
+            invalidate()
         }
 
         override fun onDraw(c: Canvas) {
             if (x < 0 || alphaK <= 0.01f) return
             val col = color()
             val a = alphaK
-            // dotted trail
+            val now = SystemClock.uptimeMillis()
+            // comet trail: thick and bright near the pointer, thin and faded behind it
+            val iter = trail.iterator()
+            while (iter.hasNext()) if (now - iter.next()[2] > trailMs) iter.remove()
             if (trail.size > 1) {
                 stroke.color = col
-                stroke.strokeWidth = px(2f)
-                stroke.alpha = (150 * a).toInt()
-                stroke.pathEffect = DashPathEffect(floatArrayOf(px(2f), px(6f)), 0f)
-                path.reset()
-                path.moveTo(trail[0][0], trail[0][1])
-                for (i in 1 until trail.size) path.lineTo(trail[i][0], trail[i][1])
-                c.drawPath(path, stroke)
-                stroke.pathEffect = null
+                for (i in 1 until trail.size) {
+                    val p0 = trail[i - 1]
+                    val p1 = trail[i]
+                    val life = 1f - (now - p1[2]) / trailMs
+                    if (life <= 0f) continue
+                    stroke.strokeWidth = px(1f) + px(3.5f) * life
+                    stroke.alpha = (170 * life * a).toInt()
+                    c.drawLine(p0[0], p0[1], p1[0], p1[1], stroke)
+                }
             }
+            // soft glow that breathes under the tip, so it reads as "live"
+            val breath = (kotlin.math.sin((now - born) / 520.0) * 0.5 + 0.5).toFloat()
+            fill.color = col
+            fill.alpha = ((38 + 34 * breath) * a).toInt()
+            c.drawCircle(x, y, px(11f) + px(4f) * breath, fill)
             // ripple
-            val k = SystemClock.uptimeMillis() - rippleAt
+            val k = now - rippleAt
             val dur = if (rippleLong) 900f else 550f
             if (k < dur) {
                 val f = k / dur
@@ -221,10 +262,9 @@ object CursorOverlay {
                 fill.color = col
                 fill.alpha = (80 * (1f - f) * a).toInt()
                 c.drawCircle(rippleX, rippleY, px(10f) * (1f - f * 0.5f), fill)
-                postInvalidateOnAnimation()
             }
             // pointer: tip exactly at (x, y)
-            val s = px(1f)
+            val s = px(1f) * (1f - 0.14f * press)
             path.reset()
             path.moveTo(x, y)
             path.lineTo(x + 15 * s, y + 13 * s)
@@ -247,12 +287,13 @@ object CursorOverlay {
             val ty = y + px(22f)
             val r = RectF(tx, ty, tx + tw + px(16f), ty + px(20f))
             if (r.right > width - px(4f)) r.offset(-(r.right - width + px(4f)) - px(30f), 0f)
+            if (r.bottom > height - px(4f)) r.offset(0f, -px(50f))
             fill.color = col; fill.alpha = (255 * a).toInt()
             c.drawRoundRect(r, px(10f), px(10f), fill)
             tp.color = Color.WHITE; tp.alpha = (255 * a).toInt()
             c.drawText(ai, r.left + px(8f), r.top + px(14f), tp)
-            if (anim?.isRunning == true) postInvalidateOnAnimation()
-            if (abs(a - 1f) > 0.001f) postInvalidateOnAnimation()
+            if (moving || trail.isNotEmpty() || k < dur || press > 0f) postInvalidateOnAnimation()
+            else postInvalidateDelayed(40)   // slow breathing while it waits
         }
     }
 }

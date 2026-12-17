@@ -22,8 +22,6 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.view.animation.DecelerateInterpolator
-import android.view.animation.OvershootInterpolator
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
@@ -31,7 +29,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * Black "Dynamic Island" around the front camera. Shows who is working, the current step and the next step.
+ * Black "Dynamic Island" built around the front camera hole (centred on it, sized from it).
+ * It opens out of the camera (sideways first, then down) and closes back into it. Shows who is working, the current step and the next step.
  * Styles (Settings): 1 Classic, 2 Nudge (small bounce when a task starts), 3 Live (light runs around the edge),
  * 4 Halo (only a glowing ring around the camera until something happens).
  * onCommand, onCommandEnd, onDone and passThrough may be called from any thread; the rest on the main thread.
@@ -64,18 +63,36 @@ object IslandOverlay {
 
     private fun wm(): WindowManager? = svc?.getSystemService(WindowManager::class.java)
 
+    private var camR = 0
+
+    /** Where the front camera hole is (screen px). Uses the real cutout shape when the phone reports it. */
     private fun findCamera() {
         val w = wm() ?: return
         val m = w.currentWindowMetrics
         val b = m.bounds
         val cut = m.windowInsets.displayCutout
-        val r = cut?.boundingRectTop
-        if (r != null && !r.isEmpty && b.width() < b.height()) {
-            camX = r.centerX(); camY = r.centerY()
-        } else {
-            camX = b.width() / 2; camY = dp(18f).toInt()
+        var found = false
+        if (cut != null && b.width() < b.height()) {
+            var r: android.graphics.Rect? = null
+            try {
+                val pth = cut.cutoutPath
+                if (pth != null) {
+                    val rf = RectF(); pth.computeBounds(rf, true)
+                    if (!rf.isEmpty && rf.top < b.height() / 4f) r = android.graphics.Rect(rf.left.toInt(), rf.top.toInt(), rf.right.toInt(), rf.bottom.toInt())
+                }
+            } catch (e: Throwable) { }
+            if (r == null) r = cut.boundingRectTop.takeIf { !it.isEmpty }
+            if (r != null) {
+                camX = r.centerX(); camY = r.centerY()
+                camR = (minOf(r.width(), r.height()) / 2).coerceIn(dp(3f).toInt(), dp(20f).toInt())
+                found = true
+            }
         }
+        if (!found) { camX = b.width() / 2; camY = dp(16f).toInt(); camR = dp(5.5f).toInt() }
     }
+
+    /** For device_status: where the island thinks the camera is. */
+    fun cameraInfo(): String = "x=$camX y=$camY r=$camR"
 
     private fun ensureWindow(): IslandView? {
         view?.let { return it }
@@ -83,6 +100,9 @@ object IslandOverlay {
         val w = wm() ?: return null
         findCamera()
         val v = IslandView(s)
+        v.camLine = camY.toFloat()
+        v.camR = camR.toFloat()
+        v.onClosed = { if (view === v) removeWindow() }
         val p = WindowManager.LayoutParams(
             10, 10,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -105,14 +125,14 @@ object IslandOverlay {
         return v
     }
 
+    /** The window starts at the top of the screen and is centred on the camera, so the camera sits in the pill's middle. */
     private fun resize(wPx: Int, hPx: Int) {
         val v = view ?: return
         val p = lp ?: return
-        val pad = v.padPx
         p.width = wPx
         p.height = hPx
         p.x = camX - wPx / 2
-        p.y = (camY - v.camOffsetPx - pad).coerceAtLeast(0)
+        p.y = 0
         try { wm()?.updateViewLayout(v, p) } catch (e: Exception) { }
     }
 
@@ -124,7 +144,12 @@ object IslandOverlay {
     }
 
     private fun go(st: State) {
-        if (st == State.HIDDEN) { removeWindow(); return }
+        if (st == State.HIDDEN) {
+            // Shrink back into the camera, then go away.
+            val v = view ?: return
+            if (v.isShown && v.state != State.HIDDEN) v.setState(State.HIDDEN) else removeWindow()
+            return
+        }
         val v = ensureWindow() ?: return
         v.style = Prefs.islandStyle
         v.setState(st)
@@ -255,9 +280,13 @@ object IslandOverlay {
         private fun px(v: Float) = v * d
 
         val padPx = px(12f).toInt()
-        val camOffsetPx = px(15f).toInt()
+
+        /** Camera centre line (view y, = screen y) and hole radius, set by the overlay. */
+        var camLine = px(16f)
+        var camR = px(5.5f)
 
         var onSizeWanted: (Int, Int) -> Unit = { _, _ -> }
+        var onClosed: () -> Unit = {}
         var state = State.HIDDEN
             private set
         var style = 1
@@ -314,54 +343,88 @@ object IslandOverlay {
 
         private fun maxW(): Float = (resources.displayMetrics.widthPixels - px(24f)).coerceAtMost(px(340f))
 
-        private fun target(st: State): Pair<Float, Float> = when (st) {
-            State.HIDDEN -> 0f to 0f
-            State.SMALL -> if (style == 4) px(34f) to px(30f) else px(156f) to px(30f)
-            State.PEEK -> maxW() to px(76f)
-            State.WORKING -> maxW() to (if (next != null) px(98f) else px(76f))
-            State.APPROVAL -> maxW() to px(76f)
-            State.DONE, State.STOPPED -> (maxW() - px(80f)) to px(58f)
+        /** Height of the one-line pill: the camera fits inside with an even black ring around it. */
+        private fun h0(): Float = maxOf(camR * 2 + px(16f), px(30f))
+        private fun camGap(): Float = camR + px(9f)
+
+        /** Pill top for a given height: centred on the camera while one line, then it grows downward. */
+        private fun topFor(h: Float): Float = camLine - minOf(h, h0()) / 2f
+        private fun bottomFor(h: Float): Float = topFor(h) + h
+
+        private fun target(st: State): Pair<Float, Float> {
+            val half = h0() / 2f
+            return when (st) {
+                State.HIDDEN -> camR * 2 to camR * 2
+                State.SMALL -> if (style == 4) (camR * 2 + px(3f)) to (camR * 2 + px(3f)) else px(176f) to h0()
+                State.PEEK -> maxW() to half + px(61f)
+                State.WORKING -> maxW() to (if (next != null) half + px(84f) else half + px(61f))
+                State.APPROVAL -> maxW() to half + px(61f)
+                State.DONE, State.STOPPED -> (maxW() - px(60f)) to h0()
+            }
         }
 
         fun setState(st: State, force: Boolean = false) {
             if (st == state && !force) {
                 // size may change (next step appeared)
                 val (w, h) = target(st)
-                if (w != toW || h != toH) animateTo(w, h, grow = h > curH)
+                if (w != toW || h != toH) animateTo(w, h, fade = false)
                 invalidate()
                 return
             }
-            val wasSmall = state == State.SMALL || state == State.HIDDEN
             offColor = offColor && st == State.STOPPED
+            val wasHidden = state == State.HIDDEN
             state = st
             val (w, h) = target(st)
-            if (curW == 0f) { curW = px(30f); curH = px(30f) }
-            animateTo(w, h, grow = w * h >= curW * curH)
-            if (wasSmall && st != State.SMALL) contentAlpha = 0f
+            if (curW == 0f || wasHidden && sizeAnim?.isRunning != true) {
+                // Start as the camera itself.
+                curW = camR * 2; curH = camR * 2
+            }
+            animateTo(w, h, fade = st != State.HIDDEN)
             invalidate()
         }
 
-        private fun animateTo(w: Float, h: Float, grow: Boolean) {
+        private fun easeOut(t: Float): Float { val u = 1f - t; return 1f - u * u * u }
+        private fun easeInOut(t: Float): Float = if (t < 0.5f) 4f * t * t * t else 1f - (-2f * t + 2f).let { it * it * it } / 2f
+        private fun back(t: Float): Float { val c1 = 1.15f; val c3 = c1 + 1f; val u = t - 1f; return 1f + c3 * u * u * u + c1 * u * u }
+
+        /**
+         * Opening: the pill first spreads sideways out of the camera, then drops down.
+         * Closing: it pulls up first, then slides sideways back into the camera.
+         */
+        private fun animateTo(w: Float, h: Float, fade: Boolean) {
             sizeAnim?.cancel()
             fromW = curW; fromH = curH; toW = w; toH = h
+            val opening = toW * toH >= fromW * fromH
+            val heightFirst = !opening && fromH > h0() + 1f
             // Window first grows to the bigger size; it shrinks only after the animation.
             val winW = (maxOf(fromW, toW) + padPx * 2).toInt()
-            val winH = (maxOf(fromH, toH) + padPx * 2).toInt()
+            val winH = (maxOf(bottomFor(fromH), bottomFor(toH)) + padPx).toInt()
             onSizeWanted(winW, winH)
+            var cancelled = false
             val a = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = if (grow) 420 else 300
-                interpolator = if (grow) OvershootInterpolator(1.05f) else DecelerateInterpolator()
+                duration = if (opening) 560 else 440
+                interpolator = android.view.animation.LinearInterpolator()
                 addUpdateListener {
                     val f = it.animatedValue as Float
-                    curW = fromW + (toW - fromW) * f
-                    curH = fromH + (toH - fromH) * f
-                    contentAlpha = if (grow) ((f - 0.45f) / 0.55f).coerceIn(0f, 1f) else 1f
+                    val p1 = (f / 0.62f).coerceIn(0f, 1f)
+                    val p2 = ((f - 0.30f) / 0.70f).coerceIn(0f, 1f)
+                    val wF: Float
+                    val hF: Float
+                    if (opening) { wF = back(p1); hF = easeOut(p2) }
+                    else if (heightFirst) { hF = easeInOut(p1); wF = easeInOut(p2) }
+                    else { wF = easeInOut(p1); hF = easeInOut(p2) }
+                    curW = fromW + (toW - fromW) * wF
+                    curH = fromH + (toH - fromH) * hF
+                    contentAlpha = if (fade) ((f - 0.55f) / 0.45f).coerceIn(0f, 1f) else 1f
                     invalidate()
                 }
                 addListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationCancel(animation: android.animation.Animator) { cancelled = true }
                     override fun onAnimationEnd(animation: android.animation.Animator) {
+                        if (cancelled) return
                         curW = toW; curH = toH; contentAlpha = 1f
-                        onSizeWanted((toW + padPx * 2).toInt(), (toH + padPx * 2).toInt())
+                        if (state == State.HIDDEN) { onClosed(); return }
+                        onSizeWanted((toW + padPx * 2).toInt(), (bottomFor(toH) + padPx).toInt())
                         invalidate()
                     }
                 })
@@ -386,6 +449,7 @@ object IslandOverlay {
 
         private fun text(c: Canvas, s: String, x: Float, y: Float, size: Float, color: Int, bold: Boolean, maxW: Float, alpha: Float,
                          align: Paint.Align = Paint.Align.LEFT, spacing: Float = 0f) {
+            if (maxW <= px(6f)) return
             tp.textSize = px(size)
             tp.color = color
             tp.alpha = (Color.alpha(color) * alpha).toInt()
@@ -396,6 +460,9 @@ object IslandOverlay {
             c.drawText(shown, x, y, tp)
         }
 
+        /** Baseline that puts text of [size] sp vertically centred on line [y]. */
+        private fun mid(y: Float, size: Float): Float = y + px(size) * 0.36f
+
         private fun circle(c: Canvas, x: Float, y: Float, r: Float, color: Int, alpha: Float = 1f) {
             fill.color = color
             fill.alpha = (Color.alpha(color) * alpha).toInt()
@@ -403,21 +470,21 @@ object IslandOverlay {
         }
 
         override fun onDraw(c: Canvas) {
-            if (state == State.HIDDEN) return
+            if (state == State.HIDDEN && sizeAnim?.isRunning != true) return
             val t = SystemClock.uptimeMillis()
             val cx = width / 2f
-            val top = padPx.toFloat()
+            val top = topFor(curH)
             var sx = 1f
             if (style == 2) {
                 val k = (t - nudgeStart).toFloat()
                 if (k in 0f..600f) sx = 1f + 0.07f * sin(k / 600f * PI.toFloat()) * (1f - k / 600f) * 2f
             }
             c.save()
-            c.scale(sx, 1f + (sx - 1f) * 0.6f, cx, top + curH / 2)
+            c.scale(sx, 1f + (sx - 1f) * 0.6f, cx, camLine)
 
             val left = cx - curW / 2
             rect.set(left, top, left + curW, top + curH)
-            val radius = minOf(curH / 2, px(30f))
+            val radius = minOf(curH / 2, curW / 2, px(28f))
 
             val haloSmall = style == 4 && state == State.SMALL && sizeAnim?.isRunning != true
             if (haloSmall) {
@@ -426,15 +493,15 @@ object IslandOverlay {
                 stroke.color = modeColor()
                 stroke.strokeWidth = px(2.2f)
                 stroke.alpha = (110 + 145 * breath).toInt()
-                c.drawCircle(cx, top + px(15f), px(10.5f) + px(1.2f) * breath, stroke)
-                circle(c, cx, top + px(15f), px(7.5f), Color.BLACK)
+                c.drawCircle(cx, camLine, camR + px(4.5f) + px(1.2f) * breath, stroke)
+                circle(c, cx, camLine, camR + px(1.5f), Color.BLACK)
                 c.restore()
                 postInvalidateOnAnimation()
                 return
             }
 
             // soft shadow under big states
-            if (curH > px(40f)) {
+            if (curH > h0() + px(10f)) {
                 shadow.alpha = 70
                 c.drawRoundRect(RectF(rect.left + px(4f), rect.top + px(6f), rect.right - px(4f), rect.bottom + px(6f)), radius, radius, shadow)
             }
@@ -442,7 +509,7 @@ object IslandOverlay {
             fill.alpha = 255
             c.drawRoundRect(rect, radius, radius, fill)
 
-            if (style == 3) {
+            if (style == 3 && state != State.HIDDEN) {
                 // light running around the edge, the island itself never moves
                 val ang = ((t - born) % 2600L) / 2600f * 360f
                 val col = modeColor()
@@ -459,31 +526,29 @@ object IslandOverlay {
                 stroke.shader = null
             }
 
-            // camera hole stays black on top
-            circle(c, cx, top + px(15f), px(6.5f), 0xFF111111.toInt())
-            circle(c, cx, top + px(15f), px(3f), 0xFF1D2B33.toInt())
-
+            // The real camera shows through the black pill, so nothing is drawn for it.
             val a = contentAlpha
             when (state) {
-                State.SMALL -> drawSmall(c, left, top, a)
-                State.WORKING, State.PEEK -> drawWorking(c, left, top, a, t)
-                State.APPROVAL -> drawApproval(c, left, top, a, t)
-                State.DONE -> drawLine(c, left, top, a, GREEN, "check", doneText, ai)
-                State.STOPPED -> drawLine(c, left, top, a, RED, "power", "Control stopped", "by you")
+                State.SMALL -> drawSmall(c, cx, left, a)
+                State.WORKING, State.PEEK -> drawWorking(c, cx, left, top, a, t)
+                State.APPROVAL -> drawApproval(c, cx, left, top, a, t)
+                State.DONE -> drawLine(c, cx, left, a, GREEN, "check", doneText, ai)
+                State.STOPPED -> drawLine(c, cx, left, a, RED, "power", "Control stopped", "by you")
                 else -> Unit
             }
             c.restore()
             if (animating()) postInvalidateOnAnimation()
         }
 
-        private fun drawSmall(c: Canvas, left: Float, top: Float, a: Float) {
-            if (curW < px(120f)) return
+        /** One line: dot and name on the left of the camera, icon on the right. */
+        private fun drawSmall(c: Canvas, cx: Float, left: Float, a: Float) {
+            if (curW < px(120f) || a <= 0.01f) return
             val col = modeColor()
-            val y = top + curH / 2
+            val y = camLine
             circle(c, left + px(16f), y, px(7f), col, 0.25f * a)
             circle(c, left + px(16f), y, px(3.8f), col, a)
             val label = if (mode == Mode.VIEW) "View" else if (lastAt > 0 && SystemClock.elapsedRealtime() - lastAt < 120_000) ai else "Control"
-            text(c, label, left + px(26f), y + px(3.8f), 10.5f, Color.WHITE, true, curW / 2 - px(38f), a)
+            text(c, label, left + px(26f), mid(y, 10.5f), 10.5f, Color.WHITE, true, cx - camGap() - (left + px(26f)), a)
             drawIcon(c, if (mode == Mode.VIEW) "eye" else "pointer", left + curW - px(18f), y, px(7f), col, a)
         }
 
@@ -498,79 +563,89 @@ object IslandOverlay {
             }
         }
 
-        private fun drawWorking(c: Canvas, left: Float, top: Float, a: Float, t: Long) {
+        /** Top row sits on the camera line (name left, mode right); the step goes underneath. */
+        private fun drawWorking(c: Canvas, cx: Float, left: Float, top: Float, a: Float, t: Long) {
             if (a <= 0.01f) return
             val w = curW
+            val right = left + w
+            val col = modeColor()
+            // top row, either side of the camera
+            circle(c, left + px(20f), camLine, px(3.6f), col, a)
+            text(c, ai, left + px(30f), mid(camLine, 11.5f), 11.5f, Color.WHITE, true, cx - camGap() - (left + px(30f)), a)
+            val modeWord = if (mode == Mode.VIEW || !aiControl) "View only" else "Control"
+            text(c, modeWord, right - px(18f), mid(camLine, 10.5f), 10.5f, GREY, false, right - px(18f) - (cx + camGap()), a, Paint.Align.RIGHT)
+            // step row
+            val row = camLine + px(34f)
             val ax = left + px(30f)
-            val ay = top + px(44f)
-            circle(c, ax, ay, px(15f), avatarColor(ai), a)
-            text(c, ai.take(1).uppercase(), ax, ay + px(5f), 14f, Color.WHITE, true, px(30f), a, Paint.Align.CENTER)
-            // slow turning ring = "working"
+            circle(c, ax, row, px(14f), avatarColor(ai), a)
+            text(c, ai.take(1).uppercase(), ax, row + px(5f), 13f, Color.WHITE, true, px(28f), a, Paint.Align.CENTER)
             val working = state == State.WORKING
-            stroke.color = modeColor()
+            stroke.color = col
             stroke.strokeWidth = px(2f)
             stroke.alpha = (255 * a).toInt()
             if (working) {
                 val ang = ((t - born) % 2400L) / 2400f * 360f
-                c.save(); c.rotate(ang, ax, ay)
-                stroke.pathEffect = DashPathEffect(floatArrayOf(px(70f) * 0.52f, px(46f) * 0.52f), 0f)
-                c.drawCircle(ax, ay, px(18.5f), stroke)
+                c.save(); c.rotate(ang, ax, row)
+                stroke.pathEffect = DashPathEffect(floatArrayOf(px(36f), px(24f)), 0f)
+                c.drawCircle(ax, row, px(17.5f), stroke)
                 stroke.pathEffect = null
                 c.restore()
             } else {
                 stroke.alpha = (90 * a).toInt()
-                c.drawCircle(ax, ay, px(18.5f), stroke)
+                c.drawCircle(ax, row, px(17.5f), stroke)
             }
-            val nameW = run { tp.textSize = px(12f); tp.typeface = Typeface.create("sans-serif-medium", Typeface.BOLD); tp.measureText(ai) }
-            text(c, ai, left + px(54f), top + px(39f), 12f, Color.WHITE, true, w - px(130f), a)
-            val modeWord = if (mode == Mode.VIEW || !aiControl) "· View only" else "· Control"
-            text(c, modeWord, left + px(60f) + nameW, top + px(39f), 10.5f, GREY, false, px(90f), a)
-            text(c, now.ifEmpty { "Working" }, left + px(54f), top + px(58f), 13.5f, Color.WHITE, false, w - px(130f), a)
+            text(c, now.ifEmpty { "Working" }, left + px(56f), mid(row, 13.5f), 13.5f, Color.WHITE, false, w - px(124f), a)
             // Stop button
-            stopRect = RectF(left + w - px(56f), top + px(30f), left + w - px(16f), top + px(58f))
+            stopRect = RectF(right - px(56f), row - px(14f), right - px(16f), row + px(14f))
             fill.color = 0xFF2A1513.toInt(); fill.alpha = (255 * a).toInt()
             c.drawRoundRect(stopRect, px(14f), px(14f), fill)
             fill.color = RED; fill.alpha = (255 * a).toInt()
             val s = px(5f)
             c.drawRoundRect(RectF(stopRect.centerX() - s, stopRect.centerY() - s, stopRect.centerX() + s, stopRect.centerY() + s), px(1.5f), px(1.5f), fill)
-            if (next != null && curH > px(86f)) {
+            if (next != null && curH > h0() / 2f + px(72f)) {
+                val ly = camLine + px(58f)
                 fill.color = 0xFF1E2326.toInt(); fill.alpha = (255 * a).toInt()
-                c.drawRect(left + px(18f), top + px(73f), left + w - px(18f), top + px(73f) + px(1f), fill)
-                text(c, "NEXT", left + px(18f), top + px(89f), 9f, DIM, true, px(40f), a, spacing = 0.08f)
-                text(c, next ?: "", left + px(52f), top + px(89f), 11f, 0xFFC9CFD3.toInt(), false, w - px(140f), a)
+                c.drawRect(left + px(18f), ly, right - px(18f), ly + px(1f), fill)
+                val ny = ly + px(14f)
+                text(c, "NEXT", left + px(18f), mid(ny, 9f), 9f, DIM, true, px(40f), a, spacing = 0.08f)
+                text(c, next ?: "", left + px(52f), mid(ny, 11f), 11f, 0xFFC9CFD3.toInt(), false, w - px(140f), a)
                 // moving dashes
                 val k = ((t - born) / 260L % 4).toInt()
                 for (i in 0 until 4) {
                     val on = working && i == k
-                    fill.color = if (on) modeColor() else FAINT
+                    fill.color = if (on) col else FAINT
                     fill.alpha = (255 * a).toInt()
-                    val x = left + w - px(74f) + i * px(14f)
-                    c.drawRoundRect(RectF(x, top + px(84f), x + px(10f), top + px(89f)), px(2.5f), px(2.5f), fill)
+                    val x = right - px(74f) + i * px(14f)
+                    c.drawRoundRect(RectF(x, ny - px(2.5f), x + px(10f), ny + px(2.5f)), px(2.5f), px(2.5f), fill)
                 }
             }
         }
 
-        private fun drawApproval(c: Canvas, left: Float, top: Float, a: Float, t: Long) {
+        private fun drawApproval(c: Canvas, cx: Float, left: Float, top: Float, a: Float, t: Long) {
             if (a <= 0.01f) return
             val w = curW
-            val ax = left + px(30f); val ay = top + px(44f)
-            val pulse = (sin((t - born) / 500.0 * PI) * 0.5 + 0.5).toFloat()
-            circle(c, ax, ay, px(15f) + px(2f) * pulse, 0xFF3A2C14.toInt(), a)
-            drawIcon(c, "alert", ax, ay, px(7f), AMBER, a)
-            text(c, "Needs your OK", left + px(54f), top + px(40f), 12f, AMBER, true, w - px(120f), a)
-            text(c, "$ai wants to ${approvalText.replaceFirstChar { it.lowercase() }}", left + px(54f), top + px(59f), 12f, Color.WHITE, false, w - px(80f), a)
+            val right = left + w
+            text(c, "Needs your OK", left + px(20f), mid(camLine, 11.5f), 11.5f, AMBER, true, cx - camGap() - (left + px(20f)), a)
             val left2 = ((approvalEnds - SystemClock.elapsedRealtime()) / 1000).coerceAtLeast(0)
-            text(c, "0:%02d".format(left2), left + w - px(20f), top + px(40f), 11f, GREY, true, px(50f), a, Paint.Align.RIGHT)
+            text(c, "0:%02d".format(left2), right - px(18f), mid(camLine, 11f), 11f, GREY, true, px(50f), a, Paint.Align.RIGHT)
+            val row = camLine + px(34f)
+            val ax = left + px(30f)
+            val pulse = (sin((t - born) / 500.0 * PI) * 0.5 + 0.5).toFloat()
+            circle(c, ax, row, px(14f) + px(2f) * pulse, 0xFF3A2C14.toInt(), a)
+            drawIcon(c, "alert", ax, row, px(7f), AMBER, a)
+            text(c, "$ai wants to ${approvalText.replaceFirstChar { it.lowercase() }}", left + px(56f), mid(row, 12.5f), 12.5f, Color.WHITE, false, w - px(76f), a)
         }
 
-        private fun drawLine(c: Canvas, left: Float, top: Float, a: Float, col: Int, icon: String, main: String, side: String) {
+        /** One line around the camera: icon and words on the left, a short note on the right. */
+        private fun drawLine(c: Canvas, cx: Float, left: Float, a: Float, col: Int, icon: String, main: String, side: String) {
             if (a <= 0.01f) return
             val w = curW
-            val ix = left + px(28f); val iy = top + px(36f)
-            circle(c, ix, iy, px(12f), (col and 0x00FFFFFF) or 0x33000000, a)
-            drawIcon(c, icon, ix, iy, px(6.5f), col, a)
-            text(c, main, left + px(48f), top + px(41f), 12.5f, Color.WHITE, true, w - px(120f), a)
-            text(c, side, left + w - px(18f), top + px(41f), 10.5f, GREY, false, px(70f), a, Paint.Align.RIGHT)
+            val y = camLine
+            val ix = left + px(20f)
+            circle(c, ix, y, px(9.5f), (col and 0x00FFFFFF) or 0x33000000, a)
+            drawIcon(c, icon, ix, y, px(5.5f), col, a)
+            text(c, main, left + px(36f), mid(y, 11.5f), 11.5f, Color.WHITE, true, cx - camGap() - (left + px(36f)), a)
+            text(c, side, left + w - px(16f), mid(y, 10.5f), 10.5f, GREY, false, (left + w - px(16f)) - (cx + camGap()), a, Paint.Align.RIGHT)
         }
 
         /** Tiny line icons drawn in code. */

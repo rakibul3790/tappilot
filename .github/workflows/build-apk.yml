@@ -45,8 +45,46 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
+      # Fixed signing key. The first build with the TAPPILOT_SIGN_PASS secret makes the key,
+      # locks it with that secret and saves only the locked file in the repo; later builds unlock it.
+      - name: Signing key
+        env:
+          PASS: ${{ secrets.TAPPILOT_SIGN_PASS }}
+        run: |
+          if [ -z "$PASS" ]; then
+            echo "::warning::No TAPPILOT_SIGN_PASS secret, so this APK uses a one-time key (it will not install over an older one)."
+            exit 0
+          fi
+          ENC=signing/tappilot.p12.enc
+          KS="$RUNNER_TEMP/tappilot.p12"
+          KP=$(printf '%s' "$PASS" | sha256sum | cut -c1-48)
+          echo "::add-mask::$KP"
+          if [ -f "$ENC" ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in "$ENC" -out "$KS" -pass env:PASS
+          else
+            keytool -genkeypair -keystore "$KS" -storetype PKCS12 -storepass "$KP" -keypass "$KP" \
+              -alias tappilot -keyalg RSA -keysize 4096 -validity 36500 -dname "CN=TapPilot, O=Rakib" -noprompt
+            mkdir -p signing
+            openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -in "$KS" -out "$ENC" -pass env:PASS
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add "$ENC"
+            git commit -m "Save locked signing key (made by the build)"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
+          keytool -list -keystore "$KS" -storetype PKCS12 -storepass "$KP" -alias tappilot > /dev/null
+          echo "TAPPILOT_KEYSTORE=$KS" >> "$GITHUB_ENV"
+          echo "TAPPILOT_KEYSTORE_PASS=$KP" >> "$GITHUB_ENV"
+          echo "Signing with the fixed TapPilot key."
+
       - name: Build
         run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Check signature
+        if: ${{ env.TAPPILOT_KEYSTORE != '' }}
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | grep -i "certificate DN" | head -1
 
       - name: Name the APK
         run: |

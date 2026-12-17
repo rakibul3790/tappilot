@@ -7,9 +7,14 @@ plugins {
 val appName = "TapPilot"
 val appId = "com.rakib.tappilot"
 val defaultRelay = "https://relay.example.com"
-val appVersion = "1.0.2"
-val appVersionCode = 3
+val appVersion = "1.0.3"
+val appVersionCode = 4
 // ======================================================
+
+// Fixed signing key (made and kept by the GitHub build, never in the repo as plain file).
+// With the same key every time, a new APK installs over the old one and pairing stays.
+val signKeystore: String? = System.getenv("TAPPILOT_KEYSTORE")?.takeIf { it.isNotBlank() }
+val signPass: String? = System.getenv("TAPPILOT_KEYSTORE_PASS")?.takeIf { it.isNotBlank() }
 
 android {
     namespace = "com.rakib.tappilot"
@@ -26,13 +31,29 @@ android {
         buildConfigField("String", "DEFAULT_RELAY", "\"$defaultRelay\"")
     }
 
+    signingConfigs {
+        if (signKeystore != null && signPass != null) {
+            create("tappilot") {
+                storeFile = file(signKeystore)
+                storeType = "PKCS12"
+                storePassword = signPass
+                keyAlias = "tappilot"
+                keyPassword = signPass
+            }
+        }
+    }
+
     buildFeatures {
         buildConfig = true
     }
 
     buildTypes {
+        debug {
+            if (signKeystore != null && signPass != null) signingConfig = signingConfigs.getByName("tappilot")
+        }
         release {
             isMinifyEnabled = false
+            if (signKeystore != null && signPass != null) signingConfig = signingConfigs.getByName("tappilot")
         }
     }
 

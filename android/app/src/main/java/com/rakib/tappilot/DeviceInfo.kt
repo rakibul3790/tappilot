@@ -49,6 +49,8 @@ object DeviceInfo {
             .put("charging", charging(ctx))
             .put("accessibility", svc != null)
             .put("screen", JSONObject().put("width", w).put("height", h))
+            .put("island_camera", IslandOverlay.cameraInfo())
+
         if (pkg != null) {
             if (Prefs.isBlocked(pkg)) o.put("foreground_app", JSONObject().put("blocked", true))
             else o.put("foreground_app", JSONObject().put("package", pkg).put("name", appLabel(ctx, pkg)))

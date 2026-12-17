@@ -254,6 +254,10 @@ object Actions {
         if (n == null) throw CmdError("no_input", "No text input is focused. Tap the input first or give its element_id.")
         if (ScreenReader.isSensitive(n)) throw CmdError("blocked_field", "Typing into password, PIN or OTP fields is not allowed.")
         if (Prefs.isBlocked(n.packageName?.toString())) throw CmdError("blocked_app", "This app is blocked for AI control.")
+        run {
+            val gr = Rect(); n.getBoundsInScreen(gr)
+            if (!gr.isEmpty) CursorOverlay.glideTo(gr.centerX(), gr.centerY().coerceAtMost(gr.top + 200), aiName)
+        }
 
         if (n.isEditable) {
             val existing = if (n.isShowingHintText) "" else (n.text?.toString() ?: "")
@@ -268,6 +272,29 @@ object Actions {
         }
         // Some apps (like Samsung Notes) ignore set-text. Paste the text instead.
         if (paste(svc, n, text, clear)) return typed(text, clear, "paste")
+        // Still nothing: a real finger tap on the input opens it properly (keyboard up), then try again.
+        val r = Rect()
+        n.getBoundsInScreen(r)
+        val (sw, sh) = DeviceInfo.screenSize(svc)
+        if (!r.isEmpty) {
+            val tx = r.centerX().coerceIn(1, sw - 2)
+            val ty = (r.top + (r.height() * 0.8f).toInt()).coerceIn(r.top + 1, minOf(r.bottom - 1, sh - 2))
+            if (tapPoint(svc, tx, ty)) {
+                Thread.sleep(500)
+                val m = svc.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: n
+                if (ScreenReader.isSensitive(m)) throw CmdError("blocked_field", "Typing into password, PIN or OTP fields is not allowed.")
+                if (m.isEditable) {
+                    m.refresh()
+                    val existing = if (m.isShowingHintText) "" else (m.text?.toString() ?: "")
+                    val b = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, if (clear) text else existing + text) }
+                    if (m.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)) {
+                        Thread.sleep(150); m.refresh()
+                        if ((m.text?.toString() ?: "").contains(text.take(40))) return typed(text, clear, "tap_set_text")
+                    }
+                }
+                if (paste(svc, m, text, clear)) return typed(text, clear, "tap_paste")
+            }
+        }
         throw CmdError("failed", "This input did not accept text.")
     }
 

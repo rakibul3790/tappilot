@@ -146,6 +146,7 @@ object CommandExecutor {
         }
 
         Actions.aiName = ai
+        if (tool != "device_status") CursorOverlay.present(ai)
         IslandOverlay.onCommand(ai, aiControl, stepText(tool, args), args.optString("next_step").take(90), tool !in VIEW_TOOLS)
 
         val reason = ImportantDetector.reason(svc, tool, args, pkg)
