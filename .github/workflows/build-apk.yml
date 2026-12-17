@@ -3,9 +3,14 @@ name: Build APK
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to attach the APK to (leave empty for no release)"
+        required: false
+        default: ""
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-apk
@@ -54,3 +59,16 @@ jobs:
           name: TapPilot-apk
           path: android/out/TapPilot-1.0.0.apk
           retention-days: 14
+
+      - name: Attach APK to a release
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" out/TapPilot-1.0.0.apk --clobber
+          else
+            gh release create "$TAG" out/TapPilot-1.0.0.apk --target "$GITHUB_SHA" \
+              --title "TapPilot $TAG" --notes "Debug APK for testing. Not tested on a phone yet."
+          fi
