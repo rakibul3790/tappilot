@@ -168,7 +168,8 @@ object ApprovalOverlay {
         if (warn.isNotBlank()) {
             val w = LinearLayout(s).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(12), 0, 0) }
             w.addView(View(s).apply { background = roundBg(p.amber, 4) }, LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(8) })
-            w.addView(text("Important · $warn", 13f, p.amber, true))
+            val manual = warn == ImportantDetector.MANUAL_REASON
+            w.addView(text(if (manual) warn else "Important · $warn", 13f, if (manual) p.t2 else p.amber, true))
             box.addView(w)
         }
         val row = LinearLayout(s).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(16), 0, 0) }

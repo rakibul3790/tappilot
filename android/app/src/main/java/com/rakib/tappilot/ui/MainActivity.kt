@@ -32,6 +32,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import com.google.zxing.BarcodeFormat
@@ -39,6 +40,7 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.rakib.tappilot.ActivityLog
 import com.rakib.tappilot.Config
+import com.rakib.tappilot.CursorOverlay
 import com.rakib.tappilot.IslandOverlay
 import com.rakib.tappilot.Mode
 import com.rakib.tappilot.ModeManager
@@ -59,6 +61,13 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 class MainActivity : Activity() {
+
+    companion object {
+        private const val REQ_CURSOR = 41
+        /** Cursor colors in Settings. 0 = Auto (each AI's own color). */
+        val CURSOR_COLORS = listOf(0, 0xFFD97757.toInt(), 0xFF2B44D6.toInt(), 0xFF30A46C.toInt(), 0xFF8E4EC6.toInt(),
+            0xFFE5484D.toInt(), 0xFFF5A524.toInt(), 0xFF16161A.toInt(), 0xFFFFFFFF.toInt())
+    }
 
     private lateinit var root: LinearLayout
     private lateinit var scroll: ScrollView
@@ -646,6 +655,43 @@ class MainActivity : Activity() {
             add(r, if (rowStart == 0) 6 else 12)
         }
 
+        add(Ui.label(this, "AI permission"), 4)
+        add(Ui.segmented(this, listOf("if_needed" to "If needed", "manual" to "Manual", "bypass" to "Bypass"), Prefs.permissionMode,
+            selColor = { k -> if (k == "bypass") pal.danger else pal.ink }) { k ->
+            if (k == "bypass" && Prefs.permissionMode != "bypass") confirmBypass()
+            else { Prefs.permissionMode = k; render() }
+        }, 6)
+        val permDesc = when (Prefs.permissionMode) {
+            "manual" -> "The AI asks you on the phone before almost every step: taps, typing, swipes, opening apps. Only looking at the screen is free."
+            "bypass" -> "The AI never asks. It works on its own, even for sending, deleting or changing settings. Passwords, PINs, OTPs and blocked apps stay blocked."
+            else -> "The AI asks only for important steps, like sending, deleting, paying or changing settings."
+        }
+        add(Ui.text(this, permDesc, 13f, if (Prefs.permissionMode == "bypass") pal.danger else pal.t2).apply { setPadding(dp(2), 0, dp(2), 0) }, 6)
+
+        add(Ui.label(this, "Cursor"), 4)
+        val cur = Ui.card(this)
+        cur.addView(CursorPreview(this, pal), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(86)))
+        cur.addView(Ui.text(this, "Color", 13.5f, pal.t2, bold = true).apply { setPadding(0, dp(12), 0, dp(8)) })
+        val sw1 = Ui.row(this)
+        val sw2 = Ui.row(this).apply { setPadding(0, dp(10), 0, 0) }
+        CURSOR_COLORS.forEachIndexed { i, c ->
+            (if (i < 5) sw1 else sw2).addView(swatch(c), LinearLayout.LayoutParams(0, dp(40), 1f))
+        }
+        val customSel = Prefs.cursorColor != 0 && Prefs.cursorColor !in CURSOR_COLORS
+        sw2.addView(swatch(if (customSel) Prefs.cursorColor else 1, custom = true), LinearLayout.LayoutParams(0, dp(40), 1f))
+        cur.addView(sw1); cur.addView(sw2)
+        cur.addView(Ui.divider(this), Ui.lp(this, 12))
+        val picSub = if (Prefs.customCursor) "Your picture is the cursor" else "Use your own picture (PNG with a clear background works best)"
+        cur.addView(settingRow("Custom cursor", picSub, if (Prefs.customCursor) Ui.text(this, "Remove", 14f, pal.danger, bold = true) else chevron()) {
+            if (Prefs.customCursor) {
+                java.io.File(filesDir, CursorOverlay.CUSTOM_FILE).delete()
+                Prefs.customCursor = false
+                CursorOverlay.lookChanged()
+                render()
+            } else pickCursorPicture()
+        })
+        add(cur, 6)
+
         add(Ui.label(this, "Control"), 4)
         add(Ui.text(this, "Turns off by itself after", 13.5f, pal.t2).apply { setPadding(dp(2), 0, 0, 0) }, 2)
         add(Ui.segmented(this, Config.AUTO_OFF_CHOICES.map { "$it" to "$it min" }, "${Prefs.autoOffMinutes}") { k ->
@@ -678,6 +724,166 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setPadding(0, dp(18), 0, dp(16))
         })
+    }
+
+    private fun confirmBypass() {
+        AlertDialog.Builder(this)
+            .setTitle("Turn on Bypass?")
+            .setMessage("The AI will not ask you before any step, including sending messages, deleting or changing settings. You can still stop it any time with Off. Passwords, PINs, OTPs and blocked apps stay blocked.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Turn on") { _, _ -> Prefs.permissionMode = "bypass"; render() }
+            .show()
+    }
+
+    /** One color dot. [c] 0 = Auto (each AI's own color). [custom] opens the color picker. */
+    private fun swatch(c: Int, custom: Boolean = false): View {
+        val sel = if (custom) Prefs.cursorColor != 0 && Prefs.cursorColor !in CURSOR_COLORS else Prefs.cursorColor == c
+        val f = FrameLayout(this)
+        val dot = object : View(this) {
+            private val pt = Paint(Paint.ANTI_ALIAS_FLAG)
+            override fun onDraw(cv: Canvas) {
+                val d = resources.displayMetrics.density
+                val cx = width / 2f; val cy = height / 2f
+                val r = 15 * d
+                if (sel) {
+                    pt.style = Paint.Style.STROKE; pt.strokeWidth = 2.5f * d; pt.color = pal.t1
+                    cv.drawCircle(cx, cy, r + 4 * d, pt)
+                }
+                pt.style = Paint.Style.FILL
+                when {
+                    custom && !sel -> {
+                        val cols = intArrayOf(0xFFE5484D.toInt(), 0xFFF5A524.toInt(), 0xFF30A46C.toInt(), 0xFF2B44D6.toInt(), 0xFF8E4EC6.toInt(), 0xFFE5484D.toInt())
+                        pt.shader = android.graphics.SweepGradient(cx, cy, cols, null)
+                        cv.drawCircle(cx, cy, r, pt); pt.shader = null
+                    }
+                    c == 0 -> {
+                        pt.color = 0xFFD97757.toInt(); cv.drawArc(RectF(cx - r, cy - r, cx + r, cy + r), 90f, 180f, true, pt)
+                        pt.color = 0xFF2B44D6.toInt(); cv.drawArc(RectF(cx - r, cy - r, cx + r, cy + r), 270f, 180f, true, pt)
+                    }
+                    else -> { pt.color = c; cv.drawCircle(cx, cy, r, pt) }
+                }
+                pt.style = Paint.Style.STROKE; pt.strokeWidth = 1f * d; pt.color = pal.line
+                cv.drawCircle(cx, cy, r, pt)
+                if (c == 0 || custom) {
+                    pt.style = Paint.Style.FILL; pt.color = Color.WHITE; pt.textAlign = Paint.Align.CENTER
+                    pt.textSize = 11 * d; pt.isFakeBoldText = true
+                    cv.drawText(if (custom) "+" else "A", cx, cy + 4 * d, pt)
+                }
+            }
+        }
+        f.addView(dot, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        f.setOnClickListener {
+            if (custom) customColorDialog()
+            else { Prefs.cursorColor = c; CursorOverlay.lookChanged(); render() }
+        }
+        return f
+    }
+
+    private fun customColorDialog() {
+        val hsv = FloatArray(3)
+        val start = if (Prefs.cursorColor != 0) Prefs.cursorColor else 0xFF2B44D6.toInt()
+        Color.colorToHSV(start, hsv)
+        var picked = start
+        val box = Ui.column(this, 22, 8)
+        val preview = View(this)
+        val hex = Ui.text(this, "", 14f, pal.t1, mono = true).apply { gravity = Gravity.CENTER; setPadding(0, dp(8), 0, 0) }
+        fun update() {
+            picked = Color.HSVToColor(hsv)
+            preview.background = Ui.bg(this, picked, 12)
+            hex.text = String.format("#%06X", 0xFFFFFF and picked)
+        }
+        fun bar(name: String, max: Int, value: Int, onChange: (Int) -> Unit) {
+            box.addView(Ui.text(this, name, 12.5f, pal.t2).apply { setPadding(0, dp(12), 0, 0) })
+            box.addView(SeekBar(this).apply {
+                this.max = max; progress = value
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(sb: SeekBar?, v: Int, fromUser: Boolean) { onChange(v); update() }
+                    override fun onStartTrackingTouch(sb: SeekBar?) {}
+                    override fun onStopTrackingTouch(sb: SeekBar?) {}
+                })
+            })
+        }
+        box.addView(preview, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)))
+        box.addView(hex)
+        bar("Color", 360, hsv[0].toInt()) { hsv[0] = it.toFloat() }
+        bar("Strength", 100, (hsv[1] * 100).toInt()) { hsv[1] = it / 100f }
+        bar("Brightness", 100, (hsv[2] * 100).toInt()) { hsv[2] = it / 100f }
+        update()
+        AlertDialog.Builder(this)
+            .setTitle("Custom cursor color")
+            .setView(box)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Use") { _, _ ->
+                Prefs.cursorColor = picked or 0xFF000000.toInt()
+                if (Prefs.cursorColor == 0) Prefs.cursorColor = 0xFF000001.toInt()
+                CursorOverlay.lookChanged(); render()
+            }.show()
+    }
+
+    private fun pickCursorPicture() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
+        try { startActivityForResult(i, REQ_CURSOR) } catch (e: Exception) { toast("No app to pick a picture") }
+    }
+
+    @Deprecated("Activity result")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_CURSOR || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        Thread {
+            val ok = try {
+                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+                var sample = 1
+                while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 256) sample *= 2
+                val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                val raw = contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, opts) }
+                    ?: throw IllegalStateException("not a picture")
+                val k = 192f / maxOf(raw.width, raw.height)
+                val bmp = if (k < 1f) Bitmap.createScaledBitmap(raw, (raw.width * k).toInt().coerceAtLeast(1), (raw.height * k).toInt().coerceAtLeast(1), true) else raw
+                java.io.File(filesDir, CursorOverlay.CUSTOM_FILE).outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                true
+            } catch (e: Throwable) { false }
+            runOnUiThread {
+                if (ok) { Prefs.customCursor = true; CursorOverlay.lookChanged(); toast("Custom cursor set") }
+                else toast("Could not use that picture")
+                render()
+            }
+        }.start()
+    }
+
+    /** Live preview of the cursor with the chosen look. */
+    @SuppressLint("ViewConstructor")
+    private class CursorPreview(ctx: Context, val p: Palette) : View(ctx) {
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND }
+        private val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { isFakeBoldText = true }
+        private val path = android.graphics.Path()
+        override fun onDraw(c: Canvas) {
+            val d = resources.displayMetrics.density
+            fill.color = p.surf2; fill.alpha = 255
+            c.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), 12 * d, 12 * d, fill)
+            val col = CursorOverlay.colorFor("Claude")
+            val x = width * 0.38f; val y = height * 0.22f
+            // trail
+            stroke.color = col
+            for (i in 0 until 14) {
+                val t0 = i / 14f; val t1 = (i + 1) / 14f
+                stroke.strokeWidth = (1f + 3.5f * t1) * d
+                stroke.alpha = (170 * t1).toInt()
+                c.drawLine(x - (1 - t0) * 90 * d, y + (1 - t0) * (1 - t0) * 30 * d, x - (1 - t1) * 90 * d, y + (1 - t1) * (1 - t1) * 30 * d, stroke)
+            }
+            fill.color = col; fill.alpha = 60
+            c.drawCircle(x, y, 13 * d, fill)
+            CursorOverlay.drawPointer(c, context, x, y, 1f, 1f, fill, stroke, path)
+            tp.textSize = 11 * d
+            val tw = tp.measureText("Claude")
+            val r = RectF(x + 18 * d, y + 22 * d, x + 18 * d + tw + 16 * d, y + 42 * d)
+            fill.color = col; fill.alpha = 255
+            c.drawRoundRect(r, 10 * d, 10 * d, fill)
+            tp.color = if (CursorOverlay.isLight(col)) 0xFF16161A.toInt() else Color.WHITE
+            c.drawText("Claude", r.left + 8 * d, r.top + 14 * d, tp)
+        }
     }
 
     private fun styleCard(id: Int, name: String, desc: String): View {

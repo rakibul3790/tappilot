@@ -3,6 +3,8 @@ package com.rakib.tappilot
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -68,6 +70,81 @@ object CursorOverlay {
     }
 
     private fun enabled() = ModeManager.mode == Mode.CONTROL && Prefs.showCursor
+
+    // ----- look: color and the user's own cursor picture -----
+    const val CUSTOM_FILE = "cursor.png"
+    @Volatile private var picture: Bitmap? = null
+    @Volatile private var pictureLoaded = false
+
+    /** The user's own cursor picture, or null when they use the normal arrow. */
+    fun customPicture(ctx: Context): Bitmap? {
+        if (!Prefs.customCursor) return null
+        if (!pictureLoaded) {
+            picture = try { BitmapFactory.decodeFile(java.io.File(ctx.filesDir, CUSTOM_FILE).path) } catch (e: Throwable) { null }
+            pictureLoaded = true
+        }
+        return picture
+    }
+
+    /** Settings changed the color or the picture: redraw with the new look. */
+    fun lookChanged() {
+        pictureLoaded = false
+        picture = null
+        main.post { view?.invalidate() }
+    }
+
+    /** Color for an AI name, following the Settings choice. */
+    fun colorFor(ai: String): Int {
+        val c = Prefs.cursorColor
+        if (c != 0) return c
+        val n = ai.lowercase()
+        return when {
+            n.contains("claude") -> 0xFFD97757.toInt()
+            n.contains("gpt") -> 0xFF10A37F.toInt()
+            else -> 0xFF2B44D6.toInt()
+        }
+    }
+
+    /** True for light colors, where white text or a white arrow would be hard to see. */
+    fun isLight(c: Int): Boolean =
+        (0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)) > 186
+
+    /**
+     * Draws the pointer with its tip at (x, y): the user's picture if they set one,
+     * otherwise the arrow (white with a dark edge on Auto, or filled with the chosen color).
+     */
+    fun drawPointer(c: Canvas, ctx: Context, x: Float, y: Float, scale: Float, alpha: Float, fill: Paint, stroke: Paint, path: Path) {
+        val d = ctx.resources.displayMetrics.density
+        val pic = customPicture(ctx)
+        if (pic != null) {
+            val max = 34f * d * scale
+            val k = max / maxOf(pic.width, pic.height).toFloat()
+            val dst = RectF(x, y, x + pic.width * k, y + pic.height * k)
+            fill.color = Color.WHITE; fill.alpha = (255 * alpha).toInt()
+            fill.isFilterBitmap = true
+            c.drawBitmap(pic, null, dst, fill)
+            return
+        }
+        val s = d * scale
+        path.reset()
+        path.moveTo(x, y)
+        path.lineTo(x + 15 * s, y + 13 * s)
+        path.lineTo(x + 8.5f * s, y + 14 * s)
+        path.lineTo(x + 12 * s, y + 21.5f * s)
+        path.lineTo(x + 8.6f * s, y + 23 * s)
+        path.lineTo(x + 5.2f * s, y + 15.6f * s)
+        path.lineTo(x, y + 20 * s)
+        path.close()
+        val chosen = Prefs.cursorColor
+        val body = if (chosen == 0) Color.WHITE else chosen
+        val edge = if (chosen == 0 || isLight(chosen)) 0xFF16161A.toInt() else Color.WHITE
+        fill.color = Color.BLACK; fill.alpha = (60 * alpha).toInt()
+        c.save(); c.translate(1f * d, 2f * d); c.drawPath(path, fill); c.restore()
+        fill.color = body; fill.alpha = (255 * alpha).toInt()
+        c.drawPath(path, fill)
+        stroke.color = edge; stroke.alpha = (255 * alpha).toInt(); stroke.strokeWidth = 1.4f * d
+        c.drawPath(path, stroke)
+    }
 
     /** Called from the command thread: glide to (x, y) and wait until the cursor arrives. */
     fun glideTo(x: Int, y: Int, ai: String) {
@@ -145,14 +222,7 @@ object CursorOverlay {
         private val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.create("sans-serif-medium", Typeface.BOLD) }
         private val path = Path()
 
-        private fun color(): Int {
-            val n = ai.lowercase()
-            return when {
-                n.contains("claude") -> 0xFFD97757.toInt()
-                n.contains("gpt") -> 0xFF10A37F.toInt()
-                else -> 0xFF2B44D6.toInt()
-            }
-        }
+        private fun color(): Int = colorFor(ai)
 
         private fun screenW() = if (width > 0) width.toFloat() else resources.displayMetrics.widthPixels.toFloat()
         private fun screenH() = if (height > 0) height.toFloat() else resources.displayMetrics.heightPixels.toFloat()
@@ -264,22 +334,7 @@ object CursorOverlay {
                 c.drawCircle(rippleX, rippleY, px(10f) * (1f - f * 0.5f), fill)
             }
             // pointer: tip exactly at (x, y)
-            val s = px(1f) * (1f - 0.14f * press)
-            path.reset()
-            path.moveTo(x, y)
-            path.lineTo(x + 15 * s, y + 13 * s)
-            path.lineTo(x + 8.5f * s, y + 14 * s)
-            path.lineTo(x + 12 * s, y + 21.5f * s)
-            path.lineTo(x + 8.6f * s, y + 23 * s)
-            path.lineTo(x + 5.2f * s, y + 15.6f * s)
-            path.lineTo(x, y + 20 * s)
-            path.close()
-            fill.color = Color.BLACK; fill.alpha = (60 * a).toInt()
-            c.save(); c.translate(px(1f), px(2f)); c.drawPath(path, fill); c.restore()
-            fill.color = Color.WHITE; fill.alpha = (255 * a).toInt()
-            c.drawPath(path, fill)
-            stroke.color = 0xFF16161A.toInt(); stroke.alpha = (255 * a).toInt(); stroke.strokeWidth = px(1.4f)
-            c.drawPath(path, stroke)
+            drawPointer(c, context, x, y, 1f - 0.14f * press, a, fill, stroke, path)
             // name tag
             tp.textSize = px(11f)
             val tw = tp.measureText(ai)
@@ -290,7 +345,7 @@ object CursorOverlay {
             if (r.bottom > height - px(4f)) r.offset(0f, -px(50f))
             fill.color = col; fill.alpha = (255 * a).toInt()
             c.drawRoundRect(r, px(10f), px(10f), fill)
-            tp.color = Color.WHITE; tp.alpha = (255 * a).toInt()
+            tp.color = if (isLight(col)) 0xFF16161A.toInt() else Color.WHITE; tp.alpha = (255 * a).toInt()
             c.drawText(ai, r.left + px(8f), r.top + px(14f), tp)
             if (moving || trail.isNotEmpty() || k < dur || press > 0f) postInvalidateOnAnimation()
             else postInvalidateDelayed(40)   // slow breathing while it waits

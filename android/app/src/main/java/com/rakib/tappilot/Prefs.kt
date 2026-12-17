@@ -36,6 +36,23 @@ object Prefs {
         get() = sp.getBoolean("vibrate", true)
         set(v) = sp.edit().putBoolean("vibrate", v).apply()
 
+    /** When the AI must ask on the phone: "if_needed" (Important only, default), "manual" (every action), "bypass" (never). */
+    var permissionMode: String
+        get() = (sp.getString("perm_mode", "if_needed") ?: "if_needed").let { if (it in PERMISSION_MODES) it else "if_needed" }
+        set(v) = sp.edit().putString("perm_mode", if (v in PERMISSION_MODES) v else "if_needed").apply()
+
+    val PERMISSION_MODES = listOf("if_needed", "manual", "bypass")
+
+    /** Cursor color: 0 = automatic (by AI), otherwise an ARGB color. */
+    var cursorColor: Int
+        get() = sp.getInt("cursor_color", 0)
+        set(v) = sp.edit().putInt("cursor_color", v).apply()
+
+    /** True when the user picked their own cursor picture (saved as files/cursor.png). */
+    var customCursor: Boolean
+        get() = sp.getBoolean("cursor_custom", false)
+        set(v) = sp.edit().putBoolean("cursor_custom", v).apply()
+
     var showCursor: Boolean
         get() = sp.getBoolean("cursor", true)
         set(v) = sp.edit().putBoolean("cursor", v).apply()

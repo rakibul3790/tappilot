@@ -149,7 +149,7 @@ object CommandExecutor {
         if (tool != "device_status") CursorOverlay.present(ai)
         IslandOverlay.onCommand(ai, aiControl, stepText(tool, args), args.optString("next_step").take(90), tool !in VIEW_TOOLS)
 
-        val reason = ImportantDetector.reason(svc, tool, args, pkg)
+        val reason = ImportantDetector.ask(svc, tool, args, pkg)
         if (reason != null) {
             RelayService.send(JSONObject().put("type", "progress").put("id", id).put("status", "awaiting_approval"))
             val (title, rows) = cardInfo(svc, tool, args, pkg)
@@ -187,7 +187,7 @@ object CommandExecutor {
             "open_url" -> Out(Actions.openUrl(svc, args.getString("url")))
             else -> throw CmdError("unknown_tool", tool)
         }
-        if (reason != null) IslandOverlay.onDone("Done · ${ImportantDetector.summary(tool, args).take(40)}")
+        if (reason != null && reason != ImportantDetector.MANUAL_REASON) IslandOverlay.onDone("Done · ${ImportantDetector.summary(tool, args).take(40)}")
         return out
     }
 }

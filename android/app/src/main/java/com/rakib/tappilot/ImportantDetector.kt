@@ -30,6 +30,16 @@ object ImportantDetector {
         return Config.SEARCH_FIELD_WORDS.any { hay.contains(it) }
     }
 
+    const val MANUAL_REASON = "Manual mode: you approve every step."
+
+    /** Reason to ask the user now, following the Permission setting. Null = go ahead. */
+    fun ask(svc: PhoneAccessibilityService, tool: String, args: JSONObject, pkg: String?): String? =
+        when (Prefs.permissionMode) {
+            "bypass" -> null
+            "manual" -> if (tool in ACTIONS) (reason(svc, tool, args, pkg) ?: MANUAL_REASON) else null
+            else -> reason(svc, tool, args, pkg)
+        }
+
     fun reason(svc: PhoneAccessibilityService, tool: String, args: JSONObject, pkg: String?): String? {
         if (tool !in ACTIONS) return null
         if (args.optBoolean("important", false)) return "The AI marked this as important."
