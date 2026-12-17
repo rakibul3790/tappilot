@@ -48,5 +48,11 @@ object Config {
     /** Enter in these fields is a search, not a send. */
     val SEARCH_FIELD_WORDS = listOf("search", "url", "address", "query", "find", "খুঁজ")
 
-    val AUTO_OFF_CHOICES = listOf(15, 30, 60, 0) // minutes, 0 = never
+    val AUTO_OFF_CHOICES = listOf(5, 15, 30, 60) // minutes
+
+    /** Always reachable with "Only apps I pick" so the AI can move around (status bar, keyboard). */
+    val ALWAYS_REACHABLE = listOf("com.android.systemui", "com.samsung.android.honeyboard", "com.google.android.inputmethod.latin")
+
+    /** How long the island stays open after the last command. */
+    const val ISLAND_IDLE_MS = 6000L
 }

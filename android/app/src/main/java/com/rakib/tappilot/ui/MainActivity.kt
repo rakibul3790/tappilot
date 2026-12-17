@@ -1,15 +1,20 @@
 package com.rakib.tappilot.ui
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -34,6 +39,7 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.rakib.tappilot.ActivityLog
 import com.rakib.tappilot.Config
+import com.rakib.tappilot.IslandOverlay
 import com.rakib.tappilot.Mode
 import com.rakib.tappilot.ModeManager
 import com.rakib.tappilot.PhoneAccessibilityService
@@ -47,6 +53,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -63,6 +70,8 @@ class MainActivity : Activity() {
     private var aiCodeUntil = 0L
     private var aiList: JSONArray? = null
     private var aiListError: String? = null
+    private var apps: List<Pair<String, String>>? = null
+    private lateinit var pal: Palette
 
     private val refresher: () -> Unit = { if (tab == "home" || tab == "activity") render() }
     private val ticker = object : Runnable {
@@ -75,42 +84,52 @@ class MainActivity : Activity() {
     private fun dp(v: Int) = Ui.dp(this, v)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        pal = Ui.resolve(this)
+        setTheme(if (pal.dark) android.R.style.Theme_DeviceDefault_NoActionBar else android.R.style.Theme_DeviceDefault_Light_NoActionBar)
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Ui.BG
-        window.navigationBarColor = Ui.BG
+        tab = savedInstanceState?.getString("tab") ?: intent?.getStringExtra("tab") ?: "home"
+        window.statusBarColor = pal.bg
+        window.navigationBarColor = pal.surf
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Ui.BG)
+            setBackgroundColor(pal.bg)
         }
         root.setOnApplyWindowInsetsListener { v, insets ->
             val b = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
             v.setPadding(b.left, b.top, b.right, b.bottom)
             WindowInsets.CONSUMED
         }
-        scroll = ScrollView(this)
-        content = Ui.column(this, 20, 12)
+        scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
+        content = Ui.column(this, 20, 10)
         scroll.addView(content)
         root.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(View(this).apply { setBackgroundColor(pal.line) }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1))
         nav = Ui.row(this).apply {
-            setBackgroundColor(Color.WHITE)
-            setPadding(0, dp(6), 0, dp(6))
+            setBackgroundColor(pal.surf)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
         }
         root.addView(nav, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         setContentView(root)
         // Only after setContentView: before that the window has no decor view and this crashes on Android 15.
-        window.insetsController?.setSystemBarsAppearance(
-            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-        )
+        val light = if (pal.dark) 0 else WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        window.insetsController?.setSystemBarsAppearance(light,
+            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("tab", tab)
     }
 
     override fun onResume() {
         super.onResume()
+        if (Ui.resolve(this).dark != pal.dark) { recreate(); return }
         ModeManager.addListener(refresher)
         RelayService.addListener(refresher)
         ActivityLog.addListener(refresher)
         if (SecureStore.hasToken()) RelayService.start(this)
         handler.post(ticker)
+        if (tab == "connect" && aiList == null) loadAis()
         render()
     }
 
@@ -120,6 +139,13 @@ class MainActivity : Activity() {
         ActivityLog.removeListener(refresher)
         handler.removeCallbacks(ticker)
         super.onPause()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (tab == "apps") { go("settings"); return }
+        @Suppress("DEPRECATION")
+        super.onBackPressed()
     }
 
     // ---------------- layout ----------------
@@ -136,30 +162,66 @@ class MainActivity : Activity() {
             "connect" -> connectScreen()
             "activity" -> activityScreen()
             "settings" -> settingsScreen()
+            "apps" -> appsScreen()
             else -> homeScreen()
         }
     }
 
+    private fun go(t: String) {
+        tab = t
+        if (t == "connect") loadAis()
+        scroll.scrollTo(0, 0)
+        render()
+    }
+
     private fun buildNav() {
         nav.removeAllViews()
-        for ((key, label) in listOf("home" to "Home", "connect" to "Connect", "activity" to "Activity", "settings" to "Settings")) {
-            val t = Ui.text(this, label, 13f, if (key == tab) Ui.ACC else Ui.T2, bold = key == tab).apply {
-                gravity = Gravity.CENTER
-                setPadding(0, dp(10), 0, dp(10))
-                setOnClickListener {
-                    tab = key
-                    if (key == "connect") loadAis()
-                    scroll.scrollTo(0, 0)
-                    render()
-                }
+        val items = listOf(
+            Triple("home", "Home", "ic_nav_home"),
+            Triple("connect", "Connect", "ic_nav_connect"),
+            Triple("activity", "Activity", "ic_nav_activity"),
+            Triple("settings", "Settings", "ic_nav_settings"),
+        )
+        for ((key, label, icon) in items) {
+            val sel = key == tab || (key == "settings" && tab == "apps")
+            val col = Ui.column(this).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(0, dp(4), 0, dp(2))
+                setOnClickListener { go(key) }
             }
-            nav.addView(t, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            val pill = FrameLayout(this).apply {
+                if (sel) background = Ui.bg(this@MainActivity, pal.accBg, 14)
+            }
+            val ic = Ui.icon(this, icon, if (sel) pal.acc else pal.t2, 22)
+            if (ic != null) pill.addView(ic, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+            col.addView(pill, LinearLayout.LayoutParams(dp(56), dp(30)))
+            col.addView(Ui.text(this, label, 11.5f, if (sel) pal.t1 else pal.t2, bold = sel).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, dp(3), 0, 0)
+            })
+            nav.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         }
     }
 
+    private fun header() {
+        val r = Ui.row(this).apply { setPadding(dp(2), dp(8), dp(2), dp(4)) }
+        r.addView(Ui.logo(this, 34), LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(10) })
+        r.addView(Ui.text(this, Config.APP_NAME, 20f, pal.t1, bold = true), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val online = RelayService.connected
+        val chip = Ui.row(this).apply {
+            background = Ui.bg(this@MainActivity, if (online) pal.okBg else pal.amberBg, 14)
+            setPadding(dp(10), dp(5), dp(12), dp(5))
+        }
+        chip.addView(View(this).apply { background = Ui.bg(this@MainActivity, if (online) pal.ok else pal.amber, 4) },
+            LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(6) })
+        chip.addView(Ui.text(this, if (online) "Connected" else "Offline", 12.5f, if (online) pal.ok else pal.amber, bold = true))
+        r.addView(chip)
+        content.addView(r)
+    }
+
     private fun title(s: String, sub: String? = null) {
-        content.addView(Ui.text(this, s, 22f, Ui.T1, bold = true).apply { setPadding(dp(4), dp(8), 0, 0) })
-        if (sub != null) content.addView(Ui.text(this, sub, 13f, Ui.T2).apply { setPadding(dp(4), dp(4), 0, 0) })
+        content.addView(Ui.text(this, s, 26f, pal.t1, bold = true).apply { setPadding(dp(2), dp(14), 0, 0) })
+        if (sub != null) content.addView(Ui.text(this, sub, 13.5f, pal.t2).apply { setPadding(dp(2), dp(4), 0, dp(4)) })
     }
 
     private fun add(v: View, top: Int = 12) = content.addView(v, Ui.lp(this, top))
@@ -168,67 +230,85 @@ class MainActivity : Activity() {
 
     private fun host(url: String) = url.removePrefix("https://").removePrefix("http://")
 
+    private fun modeColor(m: Mode) = when (m) { Mode.OFF -> pal.ink; Mode.VIEW -> pal.amber; Mode.CONTROL -> pal.acc }
+
+    /** A row inside a card: title, small text, something on the right. */
+    private fun settingRow(name: String, sub: String?, trailing: View?, onClick: (() -> Unit)? = null): View {
+        val r = Ui.row(this).apply {
+            setPadding(0, dp(10), 0, dp(10))
+            onClick?.let { c -> setOnClickListener { c() } }
+        }
+        val col = Ui.column(this)
+        col.addView(Ui.text(this, name, 15f, pal.t1, bold = true))
+        if (sub != null) col.addView(Ui.text(this, sub, 12.5f, pal.t2).apply { setPadding(0, dp(2), 0, 0) })
+        r.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(10) })
+        if (trailing != null) r.addView(trailing)
+        return r
+    }
+
+    private fun chevron(): View = Ui.text(this, "›", 22f, pal.t3)
+
     // ---------------- Home ----------------
     private fun homeScreen() {
-        title(Config.APP_NAME)
-        val status = Ui.card(this)
-        val online = RelayService.connected
-        val head = Ui.row(this)
-        head.addView(View(this).apply { background = Ui.bg(this@MainActivity, if (online) Ui.OK else Ui.AMBER, 5) },
-            LinearLayout.LayoutParams(dp(10), dp(10)).apply { marginEnd = dp(10) })
-        head.addView(Ui.text(this, if (online) "Connected" else "Offline, trying again…", 15f, Ui.T1, bold = true))
-        status.addView(head)
-        status.addView(Ui.text(this, "Relay  ·  ${host(Prefs.relayUrl)}", 12.5f, Ui.T2).apply { setPadding(0, dp(8), 0, 0) })
-        ActivityLog.lastAiUse()?.let {
-            val mins = (System.currentTimeMillis() - it.time) / 60_000
-            status.addView(Ui.text(this, "${it.ai}  ·  last command ${if (mins < 1) "just now" else "$mins min ago"}", 12.5f, Ui.T2))
-        }
-        if (!online) RelayService.lastError?.let { status.addView(Ui.text(this, it, 12f, Ui.AMBER)) }
-        add(status)
-
-        val modeHead = Ui.row(this)
-        modeHead.addView(Ui.label(this, "Mode"), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        header()
+        val mode = ModeManager.mode
+        val mc = Ui.card(this).apply { setPadding(dp(18), dp(18), dp(18), dp(16)) }
+        val top = Ui.row(this)
+        top.addView(Ui.caps(this, "Mode"), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         if (ModeManager.offAt > 0) {
             val left = ((ModeManager.offAt - System.currentTimeMillis()) / 60_000).coerceAtLeast(0) + 1
-            modeHead.addView(Ui.text(this, "Off after $left min", 12f, Ui.T3).apply { setPadding(0, dp(20), dp(4), 0) })
+            top.addView(Ui.text(this, "Turns off in $left min", 12.5f, pal.t2))
         }
-        add(modeHead, 0)
-        val seg = Ui.row(this).apply {
-            background = Ui.bg(this@MainActivity, Color.WHITE, 16, Ui.LINE)
-            setPadding(dp(4), dp(4), dp(4), dp(4))
-        }
-        for (m in Mode.values()) {
-            val selected = ModeManager.mode == m
-            val color = when (m) { Mode.OFF -> Ui.T1; Mode.VIEW -> Ui.AMBER; Mode.CONTROL -> Ui.ACC }
-            val t = Ui.text(this, m.label, 13.5f, if (selected) Color.WHITE else Ui.T2, bold = selected).apply {
-                gravity = Gravity.CENTER
-                setPadding(0, dp(11), 0, dp(11))
-                if (selected) background = Ui.bg(this@MainActivity, color, 12)
-                setOnClickListener { chooseMode(m) }
-            }
-            seg.addView(t, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        }
-        add(seg, 8)
-        val explain = when (ModeManager.mode) {
+        mc.addView(top)
+        val word = when (mode) { Mode.OFF -> "Off"; Mode.VIEW -> "View only"; Mode.CONTROL -> "Control" }
+        mc.addView(Ui.text(this, word, 34f, if (mode == Mode.OFF) pal.t1 else modeColor(mode), bold = true).apply {
+            setPadding(0, dp(6), 0, 0)
+        })
+        val explain = when (mode) {
             Mode.OFF -> "AI can't see or do anything."
             Mode.VIEW -> "AI can see the screen but can't tap or type."
             Mode.CONTROL -> "AI can tap and type. Important actions ask you first."
         }
-        add(Ui.text(this, explain, 12.5f, Ui.T2).apply { setPadding(dp(4), 0, 0, 0) }, 6)
-        if (ModeManager.mode != Mode.OFF) {
-            add(Ui.button(this, "Stop now", "danger") { ModeManager.set(Mode.OFF) })
-        }
+        mc.addView(Ui.text(this, explain, 13.5f, pal.t2).apply { setPadding(0, dp(2), 0, 0) })
+        val seg = Ui.segmented(this, listOf("off" to "Off", "view" to "View only", "control" to "Control"), mode.wire,
+            { k -> modeColor(Mode.values().first { it.wire == k }) }) { k -> chooseMode(Mode.values().first { it.wire == k }) }
+        mc.addView(seg, Ui.lp(this, 16))
+        if (mode != Mode.OFF) mc.addView(Ui.button(this, "Stop now", "danger") { ModeManager.set(Mode.OFF) }, Ui.lp(this, 10))
+        add(mc, 10)
 
-        permissionCard()?.let { add(it, 16) }
+        // Two equal cards side by side.
+        val pair = Ui.row(this)
+        val last = ActivityLog.lastAiUse()
+        val lastText = last?.let {
+            val mins = (System.currentTimeMillis() - it.time) / 60_000
+            if (mins < 1) "just now" else if (mins < 60) "$mins min ago" else "${mins / 60} h ago"
+        } ?: "no commands yet"
+        val start = Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0) }.timeInMillis
+        val today = ActivityLog.all().count { it.ai != null && it.time >= start }
+        pair.addView(statCard("Last AI", last?.ai ?: "None", lastText), LinearLayout.LayoutParams(0, dp(104), 1f).apply { marginEnd = dp(6) })
+        pair.addView(statCard("Today", "$today", if (today == 1) "action" else "actions"), LinearLayout.LayoutParams(0, dp(104), 1f).apply { marginStart = dp(6) })
+        add(pair, 12)
+        if (!RelayService.connected) RelayService.lastError?.let { add(Ui.text(this, it, 12.5f, pal.amber).apply { setPadding(dp(2), 0, 0, 0) }, 8) }
+
+        permissionCard()?.let { add(it, 12) }
 
         val log = ActivityLog.all().take(5)
         add(Ui.label(this, "Recent"), 4)
-        if (log.isEmpty()) add(Ui.text(this, "Nothing yet.", 13f, Ui.T3).apply { setPadding(dp(4), 0, 0, 0) }, 4)
+        if (log.isEmpty()) add(Ui.text(this, "Nothing yet.", 13.5f, pal.t3).apply { setPadding(dp(4), 0, 0, 0) }, 4)
         else {
             val c = Ui.card(this)
-            log.forEach { c.addView(logRow(it)) }
+            log.forEachIndexed { i, e -> if (i > 0) c.addView(Ui.divider(this)); c.addView(logRow(e)) }
             add(c, 6)
         }
+        content.addView(Ui.spacer(this, 16))
+    }
+
+    private fun statCard(cap: String, big: String, small: String): View {
+        val c = Ui.card(this).apply { setPadding(dp(16), dp(14), dp(16), dp(14)) }
+        c.addView(Ui.caps(this, cap))
+        c.addView(Ui.text(this, big, 22f, pal.t1, bold = true).apply { setPadding(0, dp(6), 0, 0); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+        c.addView(Ui.text(this, small, 12.5f, pal.t2).apply { maxLines = 1 })
+        return c
     }
 
     private fun chooseMode(m: Mode) {
@@ -246,11 +326,11 @@ class MainActivity : Activity() {
 
     private fun permissionCard(): View? {
         if (accessibilityOn() && notificationsOn() && batteryOk()) return null
-        val c = Ui.card(this).apply { background = Ui.bg(this@MainActivity, Ui.AMBER_BG, 18) }
-        c.addView(Ui.text(this, "Finish setup", 15f, Ui.T1, bold = true))
+        val c = Ui.card(this).apply { background = Ui.bg(this@MainActivity, pal.amberBg, 16) }
+        c.addView(Ui.text(this, "Finish setup", 16f, pal.t1, bold = true))
         if (!accessibilityOn()) {
             c.addView(permRow("Accessibility service", "Needed to see the screen and tap.", "Turn on") { openAccessibility() })
-            c.addView(Ui.text(this, "Greyed out? App info → ⋮ (top right) → Allow restricted settings, then try again.", 12f, Ui.T2))
+            c.addView(Ui.text(this, "Greyed out? App info → ⋮ (top right) → Allow restricted settings, then try again.", 12.5f, pal.t2))
             c.addView(Ui.button(this, "Open App info", "link") {
                 startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
             })
@@ -271,8 +351,8 @@ class MainActivity : Activity() {
     private fun permRow(name: String, desc: String, action: String, onClick: () -> Unit): View {
         val r = Ui.row(this).apply { setPadding(0, dp(10), 0, 0) }
         val col = Ui.column(this)
-        col.addView(Ui.text(this, name, 14f, Ui.T1, bold = true))
-        col.addView(Ui.text(this, desc, 12f, Ui.T2))
+        col.addView(Ui.text(this, name, 14.5f, pal.t1, bold = true))
+        col.addView(Ui.text(this, desc, 12.5f, pal.t2))
         r.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         r.addView(Ui.button(this, action, "primary", onClick), LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)))
         return r
@@ -290,61 +370,77 @@ class MainActivity : Activity() {
     private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
 
     private fun logRow(e: ActivityLog.Entry): View {
-        val r = Ui.row(this).apply { setPadding(0, dp(7), 0, dp(7)) }
-        r.addView(Ui.text(this, timeFmt.format(Date(e.time)), 12f, Ui.T3), LinearLayout.LayoutParams(dp(48), LinearLayout.LayoutParams.WRAP_CONTENT))
+        val r = Ui.row(this).apply { setPadding(0, dp(6), 0, dp(6)) }
+        r.addView(Ui.text(this, timeFmt.format(Date(e.time)), 12.5f, pal.t3), LinearLayout.LayoutParams(dp(48), LinearLayout.LayoutParams.WRAP_CONTENT))
         val col = Ui.column(this)
-        col.addView(Ui.text(this, e.tool, 12.5f, Ui.T1, mono = true))
-        col.addView(Ui.text(this, e.detail, 12f, Ui.T2))
+        col.addView(Ui.text(this, e.tool.replace('_', ' '), 13.5f, pal.t1, bold = true))
+        col.addView(Ui.text(this, e.detail, 12.5f, pal.t2).apply { maxLines = 2 })
         r.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         val (word, color) = when (e.result) {
-            ActivityLog.Result.OK -> (e.ai ?: "done") to Ui.OK
-            ActivityLog.Result.DENIED -> "denied" to Ui.DANGER
-            ActivityLog.Result.BLOCKED -> "blocked" to Ui.DANGER
-            ActivityLog.Result.FAILED -> "failed" to Ui.AMBER
-            ActivityLog.Result.INFO -> "" to Ui.T3
+            ActivityLog.Result.OK -> (e.ai ?: "done") to pal.ok
+            ActivityLog.Result.DENIED -> "denied" to pal.danger
+            ActivityLog.Result.BLOCKED -> "blocked" to pal.danger
+            ActivityLog.Result.FAILED -> "failed" to pal.amber
+            ActivityLog.Result.INFO -> "" to pal.t3
         }
-        r.addView(Ui.text(this, word, 11.5f, color).apply { gravity = Gravity.END })
+        r.addView(Ui.text(this, word, 12f, color, bold = true).apply { gravity = Gravity.END; setPadding(dp(8), 0, 0, 0) })
         return r
     }
 
     // ---------------- Connect ----------------
+    private fun stepHead(n: Int, text: String): View {
+        val r = Ui.row(this).apply { setPadding(dp(2), dp(20), 0, dp(2)) }
+        r.addView(Ui.text(this, "$n", 12f, pal.onInk, bold = true).apply {
+            gravity = Gravity.CENTER
+            background = Ui.bg(this@MainActivity, pal.ink, 11)
+        }, LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(10) })
+        r.addView(Ui.text(this, text, 15f, pal.t1, bold = true))
+        return r
+    }
+
     private fun connectScreen() {
         val mcp = Prefs.mcpUrl.ifEmpty { Prefs.relayUrl + "/mcp" }
+        header()
         title("Connect an AI", "Each AI gets its own access. Remove it any time.")
-        val paired = Ui.card(this)
-        paired.addView(Ui.text(this, "This phone is paired", 14f, Ui.T1, bold = true))
-        paired.addView(Ui.text(this, host(Prefs.relayUrl), 12.5f, Ui.T2))
-        add(paired)
 
-        add(Ui.label(this, "1  Add this server in your AI app"), 4)
+        content.addView(stepHead(1, "Add this address in your AI app"))
         val s1 = Ui.card(this)
-        s1.addView(Ui.text(this, mcp, 13f, Ui.T1, mono = true))
-        s1.addView(Ui.button(this, "Copy address", "ghost") { copy("MCP address", mcp, false) }, Ui.lp(this, 10))
+        val addr = Ui.row(this)
+        addr.addView(Ui.text(this, mcp, 13.5f, pal.t1, mono = true), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(10) })
+        addr.addView(Ui.iconButton(this, "ic_copy", "Copy") { copy("MCP address", mcp, false) }, LinearLayout.LayoutParams(dp(40), dp(40)))
+        s1.addView(addr)
         qr(mcp)?.let { bmp ->
-            s1.addView(ImageView(this).apply { setImageBitmap(bmp) }, LinearLayout.LayoutParams(dp(180), dp(180)).apply {
-                topMargin = dp(10); gravity = Gravity.CENTER_HORIZONTAL
-            })
+            val box = FrameLayout(this).apply {
+                background = Ui.bg(this@MainActivity, Color.WHITE, 14)
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+                addView(ImageView(this@MainActivity).apply { setImageBitmap(bmp) })
+            }
+            s1.addView(box, LinearLayout.LayoutParams(dp(176), dp(176)).apply { topMargin = dp(14); gravity = Gravity.CENTER_HORIZONTAL })
         }
-        s1.addView(Ui.text(this, "Claude: Settings → Connectors → Add custom connector", 12f, Ui.T2).apply { setPadding(0, dp(8), 0, 0) })
-        add(s1, 6)
+        s1.addView(Ui.text(this, "Claude: Settings → Connectors → Add custom connector", 12.5f, pal.t2).apply { setPadding(0, dp(12), 0, 0) })
+        add(s1, 8)
 
-        add(Ui.label(this, "2  When it asks to sign in, enter this code"), 4)
+        content.addView(stepHead(2, "When it asks to sign in, enter this code"))
         val s2 = Ui.card(this)
         val code = aiCode
         val left = (aiCodeUntil - System.currentTimeMillis()) / 1000
         if (code != null && left > 0) {
-            s2.addView(Ui.text(this, code.take(3) + " " + code.drop(3), 30f, Ui.T1, mono = true).apply { gravity = Gravity.CENTER })
-            s2.addView(Ui.text(this, "One-time use · expires in %d:%02d".format(left / 60, left % 60), 12.5f, Ui.AMBER).apply { gravity = Gravity.CENTER })
+            val cr = Ui.row(this)
+            cr.addView(Ui.text(this, code.take(3) + " " + code.drop(3), 30f, pal.t1, mono = true),
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            cr.addView(Ui.iconButton(this, "ic_copy", "Copy") { copy("Sign-in code", code, true) }, LinearLayout.LayoutParams(dp(40), dp(40)))
+            s2.addView(cr)
+            s2.addView(Ui.text(this, "One-time use · expires in %d:%02d".format(left / 60, left % 60), 12.5f, pal.amber).apply { setPadding(0, dp(4), 0, 0) })
         } else {
             aiCode = null
             s2.addView(Ui.button(this, "Get sign-in code", "primary") { newAiCode() })
         }
-        add(s2, 6)
+        add(s2, 8)
 
-        add(Ui.label(this, "3  Name it and allow"), 4)
-        add(Ui.text(this, "A popup on this phone shows the AI's name. Tap Allow only if you just added it.", 12.5f, Ui.T2).apply {
-            setPadding(dp(4), 0, 0, 0)
-        }, 4)
+        content.addView(stepHead(3, "Allow it on this phone"))
+        add(Ui.text(this, "A popup shows the AI's name. Tap Allow only if you just added it.", 13f, pal.t2).apply {
+            setPadding(dp(34), 0, 0, 0)
+        }, 2)
 
         val listHead = Ui.row(this)
         listHead.addView(Ui.label(this, "AI access"), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -353,37 +449,70 @@ class MainActivity : Activity() {
         val list = Ui.card(this)
         val ais = aiList
         when {
-            aiListError != null -> list.addView(Ui.text(this, aiListError!!, 13f, Ui.AMBER))
-            ais == null -> list.addView(Ui.text(this, "Loading…", 13f, Ui.T3))
-            ais.length() == 0 -> list.addView(Ui.text(this, "No AI connected yet.", 13f, Ui.T3))
-            else -> for (i in 0 until ais.length()) list.addView(aiRow(ais.getJSONObject(i)))
+            aiListError != null -> list.addView(Ui.text(this, aiListError!!, 13.5f, pal.amber))
+            ais == null -> list.addView(Ui.text(this, "Loading…", 13.5f, pal.t3))
+            ais.length() == 0 -> list.addView(Ui.text(this, "No AI connected yet.", 13.5f, pal.t3))
+            else -> for (i in 0 until ais.length()) {
+                if (i > 0) list.addView(Ui.divider(this))
+                list.addView(aiRow(ais.getJSONObject(i)))
+            }
         }
         add(list, 6)
-        add(Ui.button(this, "App can't sign in? Create an access key instead", "link") { createKeyDialog() }, 8)
+        add(Ui.text(this, "View / Control on each AI: what that AI may do when the phone is in Control.", 12f, pal.t3).apply {
+            setPadding(dp(4), 0, 0, 0)
+        }, 6)
+        add(Ui.button(this, "App can't sign in? Create an access key instead", "link") { createKeyDialog() }, 6)
+        content.addView(Ui.spacer(this, 16))
+    }
+
+    private fun avatarColor(name: String): Int {
+        val n = name.lowercase()
+        return when {
+            n.contains("claude") -> 0xFFD97757.toInt()
+            n.contains("gpt") || n.contains("openai") -> 0xFF10A37F.toInt()
+            n.contains("gemini") -> 0xFF4C8DF6.toInt()
+            else -> 0xFF5D6B8A.toInt()
+        }
     }
 
     private fun aiRow(ai: JSONObject): View {
-        val r = Ui.row(this).apply { setPadding(0, dp(8), 0, dp(8)) }
-        val col = Ui.column(this)
+        val id = ai.optString("id")
         val name = ai.optString("name")
-        col.addView(Ui.text(this, name, 14f, Ui.T1, bold = true).apply { setOnClickListener { renameDialog(ai) } })
+        val col0 = Ui.column(this).apply { setPadding(0, dp(8), 0, dp(8)) }
+        val r = Ui.row(this)
+        r.addView(Ui.text(this, name.take(1).uppercase(), 15f, Color.WHITE, bold = true).apply {
+            gravity = Gravity.CENTER
+            background = Ui.bg(this@MainActivity, avatarColor(name), 18)
+        }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(12) })
+        val col = Ui.column(this)
+        col.addView(Ui.text(this, name, 15f, pal.t1, bold = true).apply { setOnClickListener { renameDialog(ai) } })
         val last = ai.optDouble("last_used", 0.0)
         val kind = if (ai.optString("kind") == "key") "access key" else "signed in"
-        val used = if (last > 0) "last used " + SimpleDateFormat("d MMM HH:mm", Locale.getDefault()).format(Date((last * 1000).toLong())) else "not used yet"
-        col.addView(Ui.text(this, "$kind · $used", 12f, Ui.T2))
+        val used = if (last > 0) "used " + SimpleDateFormat("d MMM HH:mm", Locale.getDefault()).format(Date((last * 1000).toLong())) else "not used yet"
+        col.addView(Ui.text(this, "$kind · $used", 12.5f, pal.t2))
         r.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        r.addView(Ui.button(this, "Remove", "ghost") {
+        r.addView(Ui.iconButton(this, "ic_remove", "✕") {
             AlertDialog.Builder(this)
                 .setTitle("Remove $name?")
                 .setMessage("It loses access right away.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Remove") { _, _ ->
-                    RelayService.rpc("revoke_ai", JSONObject().put("id", ai.optString("id"))) { _, err ->
+                    RelayService.rpc("revoke_ai", JSONObject().put("id", id)) { _, err ->
                         if (err != null) toast(err) else loadAis()
                     }
                 }.show()
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)))
-        return r
+        }, LinearLayout.LayoutParams(dp(40), dp(40)))
+        col0.addView(r)
+        val mode = Prefs.aiMode(id)
+        val seg = Ui.segmented(this, listOf("view" to "View only", "control" to "Control"), mode,
+            { k -> if (k == "view") pal.amber else pal.acc }) { k ->
+            Prefs.setAiMode(id, k)
+            render()
+        }
+        col0.addView(seg, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(10); marginStart = dp(48)
+        })
+        return col0
     }
 
     private fun loadAis() {
@@ -434,11 +563,11 @@ class MainActivity : Activity() {
 
     private fun showKey(name: String, key: String, mcp: String) {
         val box = Ui.column(this, 20, 8)
-        box.addView(Ui.text(this, "Address", 12f, Ui.T2))
-        box.addView(Ui.text(this, mcp, 13f, Ui.T1, mono = true).apply { setTextIsSelectable(true) })
-        box.addView(Ui.text(this, "Header", 12f, Ui.T2).apply { setPadding(0, dp(10), 0, 0) })
-        box.addView(Ui.text(this, "Authorization: Bearer $key", 13f, Ui.T1, mono = true).apply { setTextIsSelectable(true) })
-        box.addView(Ui.text(this, "Shown only now. If it leaks, remove $name and make a new key.", 12f, Ui.AMBER).apply {
+        box.addView(Ui.text(this, "Address", 12f, pal.t2))
+        box.addView(Ui.text(this, mcp, 13f, pal.t1, mono = true).apply { setTextIsSelectable(true) })
+        box.addView(Ui.text(this, "Header", 12f, pal.t2).apply { setPadding(0, dp(10), 0, 0) })
+        box.addView(Ui.text(this, "Authorization: Bearer $key", 13f, pal.t1, mono = true).apply { setTextIsSelectable(true) })
+        box.addView(Ui.text(this, "Shown only now. If it leaks, remove $name and make a new key.", 12f, pal.amber).apply {
             setPadding(0, dp(10), 0, 0)
         })
         AlertDialog.Builder(this).setTitle("Key for $name").setView(box)
@@ -447,6 +576,7 @@ class MainActivity : Activity() {
             .setCancelable(false)
             .show()
     }
+
 
     private fun padded(v: View): View = FrameLayout(this).apply {
         setPadding(dp(20), dp(8), dp(20), 0)
@@ -464,9 +594,9 @@ class MainActivity : Activity() {
 
     private fun qr(text: String): Bitmap? = try {
         val size = 400
-        val m = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size, mapOf(EncodeHintType.MARGIN to 1))
+        val m = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size, mapOf(EncodeHintType.MARGIN to 0))
         val px = IntArray(size * size)
-        for (y in 0 until size) for (x in 0 until size) px[y * size + x] = if (m.get(x, y)) Ui.T1 else Color.WHITE
+        for (y in 0 until size) for (x in 0 until size) px[y * size + x] = if (m.get(x, y)) 0xFF16161A.toInt() else Color.WHITE
         Bitmap.createBitmap(px, size, size, Bitmap.Config.ARGB_8888)
     } catch (e: Exception) {
         null
@@ -474,46 +604,225 @@ class MainActivity : Activity() {
 
     // ---------------- Activity ----------------
     private fun activityScreen() {
+        header()
         title("Activity", "What AIs did on this phone. Kept on this phone only.")
         val all = ActivityLog.all()
         if (all.isEmpty()) {
-            add(Ui.text(this, "Nothing yet.", 13f, Ui.T3).apply { setPadding(dp(4), 0, 0, 0) })
+            add(Ui.text(this, "Nothing yet.", 13.5f, pal.t3).apply { setPadding(dp(4), 0, 0, 0) })
             return
         }
         val c = Ui.card(this)
-        all.forEach { c.addView(logRow(it)) }
+        all.forEachIndexed { i, e -> if (i > 0) c.addView(Ui.divider(this)); c.addView(logRow(e)) }
         add(c)
+        content.addView(Ui.spacer(this, 16))
     }
 
     // ---------------- Settings ----------------
     private fun settingsScreen() {
+        header()
         title("Settings")
-        add(Ui.label(this, "Control turns off by itself after"), 4)
-        val choices = Ui.row(this)
-        for (mins in Config.AUTO_OFF_CHOICES) {
-            val sel = Prefs.autoOffMinutes == mins
-            val t = Ui.text(this, if (mins == 0) "Never" else "$mins min", 13f, if (sel) Color.WHITE else Ui.T2, bold = sel).apply {
-                gravity = Gravity.CENTER
-                setPadding(0, dp(9), 0, dp(9))
-                background = if (sel) Ui.bg(this@MainActivity, Ui.T1, 14) else Ui.bg(this@MainActivity, Color.WHITE, 14, Ui.LINE)
-                setOnClickListener {
-                    Prefs.autoOffMinutes = mins
-                    if (ModeManager.mode != Mode.OFF) ModeManager.set(ModeManager.mode, "timer changed")
-                    render()
+
+        add(Ui.label(this, "Theme"), 4)
+        add(Ui.segmented(this, listOf("system" to "System", "light" to "Light", "dark" to "Dark"), Prefs.theme) { k ->
+            Prefs.theme = k
+            recreate()
+        }, 6)
+
+        add(Ui.label(this, "Dynamic Island"), 4)
+        val styles = listOf(
+            Triple(1, "Classic", "Opens when the AI works"),
+            Triple(2, "Nudge", "Small bounce when a task starts"),
+            Triple(3, "Live", "Light runs around the edge"),
+            Triple(4, "Halo", "Ring around the camera"),
+        )
+        for (rowStart in listOf(0, 2)) {
+            val r = Ui.row(this)
+            for (k in 0..1) {
+                val (id, name, desc) = styles[rowStart + k]
+                r.addView(styleCard(id, name, desc), LinearLayout.LayoutParams(0, dp(146), 1f).apply {
+                    if (k == 0) marginEnd = dp(6) else marginStart = dp(6)
+                })
+            }
+            add(r, if (rowStart == 0) 6 else 12)
+        }
+
+        add(Ui.label(this, "Control"), 4)
+        add(Ui.text(this, "Turns off by itself after", 13.5f, pal.t2).apply { setPadding(dp(2), 0, 0, 0) }, 2)
+        add(Ui.segmented(this, Config.AUTO_OFF_CHOICES.map { "$it" to "$it min" }, "${Prefs.autoOffMinutes}") { k ->
+            Prefs.autoOffMinutes = k.toInt()
+            if (ModeManager.mode != Mode.OFF) ModeManager.set(ModeManager.mode, "timer changed")
+            render()
+        }, 6)
+        val cc = Ui.card(this).apply { setPadding(dp(16), dp(4), dp(16), dp(4)) }
+        cc.addView(settingRow("Show AI cursor", "See where the AI taps (Control only)", Ui.toggle(this, Prefs.showCursor) {
+            Prefs.showCursor = it; render()
+        }))
+        cc.addView(Ui.divider(this))
+        cc.addView(settingRow("Vibrate on AI taps", "A light tick each time", Ui.toggle(this, Prefs.vibrate) {
+            Prefs.vibrate = it; render()
+        }))
+        cc.addView(Ui.divider(this))
+        val appsSub = (if (Prefs.appsMode == "pick") "Only ones I pick (${Prefs.allowedApps.size})" else "All apps") +
+            " · ${Prefs.blockedApps.size} always blocked"
+        cc.addView(settingRow("Allowed apps", appsSub, chevron()) { go("apps") })
+        add(cc, 12)
+
+        add(Ui.label(this, "Connection"), 4)
+        val conn = Ui.card(this).apply { setPadding(dp(16), dp(4), dp(16), dp(12)) }
+        conn.addView(settingRow("Relay server", host(Prefs.relayUrl), null))
+        conn.addView(Ui.button(this, "Reconnect now", "ghost") { RelayService.start(this, reconnect = true) }, Ui.lp(this, 4))
+        conn.addView(Ui.button(this, "Accessibility settings", "ghost") { openAccessibility() }, Ui.lp(this, 8))
+        conn.addView(Ui.button(this, "Unpair this phone", "danger") { unpairDialog() }, Ui.lp(this, 8))
+        add(conn, 6)
+        add(Ui.text(this, "${Config.APP_NAME} ${Config.VERSION}  ·  logs stay on this phone", 12f, pal.t3).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(18), 0, dp(16))
+        })
+    }
+
+    private fun styleCard(id: Int, name: String, desc: String): View {
+        val sel = Prefs.islandStyle == id
+        val c = Ui.column(this, 12, 12).apply {
+            background = Ui.bg(this@MainActivity, pal.surf, 16, if (sel) pal.acc else pal.line)
+            if (sel) (background as android.graphics.drawable.GradientDrawable).setStroke(dp(2), pal.acc)
+            setOnClickListener {
+                Prefs.islandStyle = id
+                IslandOverlay.styleChanged()
+                render()
+            }
+        }
+        c.addView(IslandPreview(this, id, pal), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)))
+        val tr = Ui.row(this).apply { setPadding(0, dp(8), 0, 0) }
+        tr.addView(Ui.text(this, name, 14.5f, pal.t1, bold = true), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        if (id == 1) tr.addView(Ui.text(this, "Default", 11f, pal.t3, bold = true))
+        c.addView(tr)
+        c.addView(Ui.text(this, desc, 12f, pal.t2).apply { maxLines = 2 })
+        return c
+    }
+
+    /** Small still drawing of each island style for the Settings cards. */
+    @SuppressLint("ViewConstructor")
+    private class IslandPreview(ctx: Context, val style: Int, val p: Palette) : View(ctx) {
+        private val d = ctx.resources.displayMetrics.density
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        override fun onDraw(c: Canvas) {
+            val cx = width / 2f
+            val cy = height / 2f
+            paint.style = Paint.Style.FILL
+            paint.color = p.surf2
+            c.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), 12 * d, 12 * d, paint)
+            val black = 0xFF0B0B0C.toInt()
+            when (style) {
+                4 -> {
+                    paint.color = black
+                    c.drawCircle(cx, cy, 13 * d, paint)
+                    paint.style = Paint.Style.STROKE
+                    paint.strokeWidth = 2.5f * d
+                    paint.color = p.acc
+                    c.drawArc(RectF(cx - 18 * d, cy - 18 * d, cx + 18 * d, cy + 18 * d), -90f, 260f, false, paint)
+                    paint.style = Paint.Style.FILL
+                    paint.color = 0xFF2A2A2E.toInt()
+                    c.drawCircle(cx, cy, 5 * d, paint)
+                }
+                else -> {
+                    val w = 112 * d; val h = 30 * d
+                    val r = RectF(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
+                    paint.color = black
+                    c.drawRoundRect(r, h / 2, h / 2, paint)
+                    // avatar, camera, status dot
+                    paint.color = 0xFFD97757.toInt()
+                    c.drawCircle(r.left + 15 * d, cy, 8 * d, paint)
+                    paint.color = 0xFF2A2A2E.toInt()
+                    c.drawCircle(cx, cy, 5 * d, paint)
+                    paint.color = p.acc
+                    c.drawCircle(r.right - 15 * d, cy, 4 * d, paint)
+                    paint.style = Paint.Style.STROKE
+                    paint.strokeCap = Paint.Cap.ROUND
+                    if (style == 2) {
+                        paint.strokeWidth = 2f * d
+                        paint.color = p.t3
+                        c.drawLine(r.left - 14 * d, cy - 6 * d, r.left - 6 * d, cy - 6 * d, paint)
+                        c.drawLine(r.left - 18 * d, cy, r.left - 6 * d, cy, paint)
+                        c.drawLine(r.right + 6 * d, cy - 6 * d, r.right + 14 * d, cy - 6 * d, paint)
+                        c.drawLine(r.right + 6 * d, cy, r.right + 18 * d, cy, paint)
+                    }
+                    if (style == 3) {
+                        paint.strokeWidth = 2.5f * d
+                        paint.color = p.acc
+                        val o = RectF(r.left - 3 * d, r.top - 3 * d, r.right + 3 * d, r.bottom + 3 * d)
+                        val path = android.graphics.Path().apply { addRoundRect(o, o.height() / 2, o.height() / 2, android.graphics.Path.Direction.CW) }
+                        val pm = android.graphics.PathMeasure(path, true)
+                        val seg = android.graphics.Path()
+                        pm.getSegment(pm.length * 0.05f, pm.length * 0.32f, seg, true)
+                        c.drawPath(seg, paint)
+                    }
+                    paint.style = Paint.Style.FILL
                 }
             }
-            choices.addView(t, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
         }
-        add(choices, 6)
+    }
 
-        add(Ui.label(this, "Blocked apps (AI can never see or use them)"), 8)
+    // ---------------- Allowed apps ----------------
+    private fun loadApps() {
+        Thread {
+            val pm = packageManager
+            val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            @Suppress("DEPRECATION")
+            val list = pm.queryIntentActivities(i, 0)
+                .map { it.loadLabel(pm).toString() to it.activityInfo.packageName }
+                .filter { it.second != packageName }
+                .distinctBy { it.second }
+                .sortedBy { it.first.lowercase() }
+            runOnUiThread { apps = list; if (tab == "apps") render() }
+        }.start()
+    }
+
+    private fun appsScreen() {
+        val back = Ui.row(this).apply {
+            setPadding(0, dp(8), 0, 0)
+            setOnClickListener { go("settings") }
+        }
+        back.addView(Ui.text(this, "‹  Settings", 15f, pal.acc, bold = true))
+        content.addView(back)
+        title("Allowed apps", "Which apps the AI may see and use.")
+        add(Ui.segmented(this, listOf("all" to "All apps", "pick" to "Only ones I pick"), Prefs.appsMode) { k ->
+            Prefs.appsMode = k
+            render()
+        }, 8)
+
+        if (Prefs.appsMode == "pick") {
+            add(Ui.label(this, "Allowed (${Prefs.allowedApps.size})"), 4)
+            val list = apps
+            val c = Ui.card(this).apply { setPadding(dp(16), dp(4), dp(16), dp(4)) }
+            if (list == null) {
+                c.addView(Ui.text(this, "Loading apps…", 13.5f, pal.t3).apply { setPadding(0, dp(10), 0, dp(10)) })
+                loadApps()
+            } else {
+                var first = true
+                for ((name, pkg) in list) {
+                    if (Prefs.isBlocked(pkg)) continue
+                    if (!first) c.addView(Ui.divider(this))
+                    first = false
+                    val on = pkg in Prefs.allowedApps
+                    c.addView(settingRow(name, null, Ui.toggle(this, on) { now ->
+                        Prefs.allowedApps = if (now) Prefs.allowedApps + pkg else Prefs.allowedApps - pkg
+                        render()
+                    }))
+                }
+            }
+            add(c, 6)
+            add(Ui.text(this, "The home screen and keyboard always work.", 12f, pal.t3).apply { setPadding(dp(4), 0, 0, 0) }, 6)
+        }
+
+        add(Ui.label(this, "Always blocked"), 4)
         val bl = Ui.card(this)
         val blocked = Prefs.blockedApps.sorted()
-        for (pkg in blocked) {
-            val r = Ui.row(this).apply { setPadding(0, dp(4), 0, dp(4)) }
+        blocked.forEachIndexed { i, pkg ->
+            if (i > 0) bl.addView(Ui.divider(this))
+            val r = Ui.row(this).apply { setPadding(0, dp(6), 0, dp(6)) }
             val col = Ui.column(this)
-            col.addView(Ui.text(this, appName(pkg), 13.5f, Ui.T1))
-            col.addView(Ui.text(this, pkg, 11f, Ui.T3, mono = true))
+            col.addView(Ui.text(this, appName(pkg), 14f, pal.t1, bold = true))
+            col.addView(Ui.text(this, pkg, 11.5f, pal.t3, mono = true))
             r.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             r.addView(Ui.button(this, "Remove", "link") {
                 Prefs.blockedApps = Prefs.blockedApps - pkg
@@ -521,7 +830,7 @@ class MainActivity : Activity() {
             })
             bl.addView(r)
         }
-        bl.addView(Ui.text(this, "Any app whose package name contains \"bank\" is blocked too.", 12f, Ui.T2).apply { setPadding(0, dp(6), 0, 0) })
+        bl.addView(Ui.text(this, "Any app whose package name contains \"bank\" is blocked too.", 12.5f, pal.t2).apply { setPadding(0, dp(8), 0, 0) })
         val addRow = Ui.row(this).apply { setPadding(0, dp(10), 0, 0) }
         val pkgInput: EditText = Ui.input(this, "Package name, e.g. com.example.app")
         addRow.addView(pkgInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -531,26 +840,14 @@ class MainActivity : Activity() {
                 Prefs.blockedApps = Prefs.blockedApps + p
                 render()
             } else toast("That doesn't look like a package name")
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(44)).apply { marginStart = dp(8) })
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(46)).apply { marginStart = dp(8) })
         bl.addView(addRow)
         bl.addView(Ui.button(this, "Reset to default list", "link") {
             Prefs.blockedApps = Config.DEFAULT_BLOCKED.toSet()
             render()
         })
         add(bl, 6)
-
-        add(Ui.label(this, "Connection"), 8)
-        val conn = Ui.card(this)
-        conn.addView(Ui.text(this, "Relay server", 13.5f, Ui.T1, bold = true))
-        conn.addView(Ui.text(this, host(Prefs.relayUrl), 12.5f, Ui.T2))
-        conn.addView(Ui.button(this, "Reconnect now", "ghost") { RelayService.start(this, reconnect = true) }, Ui.lp(this, 10))
-        conn.addView(Ui.button(this, "Accessibility settings", "ghost") { openAccessibility() }, Ui.lp(this, 8))
-        conn.addView(Ui.button(this, "Unpair this phone", "danger") { unpairDialog() }, Ui.lp(this, 8))
-        add(conn, 6)
-        add(Ui.text(this, "${Config.APP_NAME} ${Config.VERSION}  ·  logs stay on this phone", 12f, Ui.T3).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, dp(18), 0, dp(12))
-        })
+        content.addView(Ui.spacer(this, 16))
     }
 
     private fun appName(pkg: String): String = try {
@@ -578,15 +875,18 @@ class MainActivity : Activity() {
 
     // ---------------- Pairing ----------------
     private fun pairScreen() {
+        val lr = Ui.row(this).apply { setPadding(dp(2), dp(24), 0, 0) }
+        lr.addView(Ui.logo(this, 52), LinearLayout.LayoutParams(dp(52), dp(52)))
+        content.addView(lr)
         title("Pair this phone", "Use the setup code from your server (valid 10 minutes, one time).")
         val c = Ui.card(this)
-        c.addView(Ui.text(this, "Relay address", 12.5f, Ui.T2))
+        c.addView(Ui.text(this, "Relay address", 12.5f, pal.t2))
         val relay = Ui.input(this, Config.DEFAULT_RELAY).apply { setText(Prefs.relayUrl.ifEmpty { Config.DEFAULT_RELAY }) }
         c.addView(relay, Ui.lp(this, 6))
-        c.addView(Ui.text(this, "Setup code", 12.5f, Ui.T2).apply { setPadding(0, dp(14), 0, 0) })
+        c.addView(Ui.text(this, "Setup code", 12.5f, pal.t2).apply { setPadding(0, dp(14), 0, 0) })
         val code = Ui.input(this, "6 digits", number = true)
         c.addView(code, Ui.lp(this, 6))
-        val msg: TextView = Ui.text(this, "", 12.5f, Ui.DANGER)
+        val msg: TextView = Ui.text(this, "", 12.5f, pal.danger)
         c.addView(msg, Ui.lp(this, 8))
         val btn = Ui.button(this, "Pair", "primary") {}
         btn.setOnClickListener {
@@ -610,7 +910,7 @@ class MainActivity : Activity() {
         }
         c.addView(btn, Ui.lp(this, 6))
         add(c)
-        add(Ui.text(this, "After pairing, the mode is Off. Nothing can control the phone until you switch it on.", 12.5f, Ui.T2).apply {
+        add(Ui.text(this, "After pairing, the mode is Off. Nothing can control the phone until you switch it on.", 12.5f, pal.t2).apply {
             setPadding(dp(4), 0, 0, 0)
         })
     }

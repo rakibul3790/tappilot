@@ -4,7 +4,7 @@ The product name lives only here (TAPPILOT_APP_NAME) so it can change in one pla
 """
 import os
 
-VERSION = "1.0.0"
+VERSION = "1.0.2"
 
 # MCP protocol versions this relay understands, newest first.
 SUPPORTED_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26"]

@@ -2,12 +2,21 @@ package com.rakib.tappilot
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.util.Base64
 import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo
@@ -21,6 +30,35 @@ import kotlin.math.min
 
 /** The things the AI can do. All run on the command thread, never the main thread. */
 object Actions {
+    /** Name of the AI whose command is running, for the on-screen cursor. */
+    @Volatile
+    var aiName = "AI"
+
+    // ---------- visible cursor and feel ----------
+    @Suppress("DEPRECATION")
+    private fun buzz(svc: PhoneAccessibilityService) {
+        if (!Prefs.vibrate) return
+        try {
+            val v: Vibrator? = if (Build.VERSION.SDK_INT >= 31)
+                svc.getSystemService(VibratorManager::class.java)?.defaultVibrator
+            else svc.getSystemService(Vibrator::class.java)
+            v?.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
+        } catch (e: Exception) { }
+    }
+
+    /** Move the AI cursor to the point before touching it. Touches then pass through the island. */
+    private fun touchStart(x: Int, y: Int) {
+        CursorOverlay.glideTo(x, y, aiName)
+        IslandOverlay.passThrough(true)
+    }
+
+    private fun touchEnd(svc: PhoneAccessibilityService, x: Int, y: Int, long: Boolean, ok: Boolean) {
+        IslandOverlay.passThrough(false)
+        if (ok) {
+            CursorOverlay.tapped(x, y, long)
+            buzz(svc)
+        }
+    }
 
     // ---------- gestures ----------
     private fun gesture(svc: PhoneAccessibilityService, path: Path, durationMs: Long): Boolean {
@@ -47,8 +85,15 @@ object Actions {
 
     fun tapPoint(svc: PhoneAccessibilityService, x: Int, y: Int, durationMs: Long = 60): Boolean {
         checkPoint(svc, x, y)
+        touchStart(x, y)
         val p = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
-        return gesture(svc, p, durationMs)
+        var ok = false
+        try {
+            ok = gesture(svc, p, durationMs)
+        } finally {
+            touchEnd(svc, x, y, durationMs > 400, ok)
+        }
+        return ok
     }
 
     private fun center(n: AccessibilityNodeInfo): Pair<Int, Int> {
@@ -59,8 +104,15 @@ object Actions {
 
     fun tapNode(svc: PhoneAccessibilityService, n: AccessibilityNodeInfo): String {
         val target = ScreenReader.clickTarget(n)
-        if (target != null && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return "click"
         val (x, y) = center(n)
+        if (target != null) {
+            CursorOverlay.glideTo(x, y, aiName)
+            if (target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                CursorOverlay.tapped(x, y)
+                buzz(svc)
+                return "click"
+            }
+        }
         if (!tapPoint(svc, x, y)) throw CmdError("failed", "The tap did not go through.")
         return "gesture"
     }
@@ -99,8 +151,12 @@ object Actions {
             val n = ScreenReader.node(id)
             var cur: AccessibilityNodeInfo? = n
             var hops = 0
+            val (lx, ly) = center(n)
+            CursorOverlay.glideTo(lx, ly, aiName)
             while (cur != null && hops < 6) {
                 if (cur.isLongClickable && cur.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
+                    CursorOverlay.tapped(lx, ly, true)
+                    buzz(svc)
                     return JSONObject().put("long_pressed", id).put("method", "action")
                 }
                 cur = cur.parent; hops++
@@ -120,7 +176,15 @@ object Actions {
         val clampX = { v: Int -> v.coerceIn(0, w - 1).toFloat() }
         val clampY = { v: Int -> v.coerceIn(0, h - 1).toFloat() }
         val p = Path().apply { moveTo(clampX(x1), clampY(y1)); lineTo(clampX(x2), clampY(y2)) }
-        return gesture(svc, p, dur)
+        touchStart(clampX(x1).toInt(), clampY(y1).toInt())
+        var ok = false
+        try {
+            ok = gesture(svc, p, dur)
+        } finally {
+            IslandOverlay.passThrough(false)
+            if (ok) CursorOverlay.glideTo(clampX(x2).toInt(), clampY(y2).toInt(), aiName)
+        }
+        return ok
     }
 
     fun swipeCmd(svc: PhoneAccessibilityService, args: JSONObject): JSONObject {
@@ -176,23 +240,72 @@ object Actions {
 
     fun typeText(svc: PhoneAccessibilityService, args: JSONObject): JSONObject {
         val text = args.getString("text")
+        val clear = args.optBoolean("clear", false)
         val id = args.optString("element_id")
-        var n: AccessibilityNodeInfo? = if (id.isNotEmpty()) ScreenReader.node(id) else svc.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        val first: AccessibilityNodeInfo? = if (id.isNotEmpty()) ScreenReader.node(id) else svc.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        var n = first
         if (n != null && !n.isEditable) {
             // Tap it so the real input gets focus, then use the focused input.
             if (ScreenReader.isSensitive(n)) throw CmdError("blocked_field", "Typing into password, PIN or OTP fields is not allowed.")
             tapNode(svc, n)
-            Thread.sleep(350)
-            n = svc.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            Thread.sleep(400)
+            n = svc.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: n
         }
-        if (n == null || !n.isEditable) throw CmdError("no_input", "No text input is focused. Tap the input first or give its element_id.")
+        if (n == null) throw CmdError("no_input", "No text input is focused. Tap the input first or give its element_id.")
         if (ScreenReader.isSensitive(n)) throw CmdError("blocked_field", "Typing into password, PIN or OTP fields is not allowed.")
         if (Prefs.isBlocked(n.packageName?.toString())) throw CmdError("blocked_app", "This app is blocked for AI control.")
-        val existing = if (n.isShowingHintText) "" else (n.text?.toString() ?: "")
-        val newText = if (args.optBoolean("clear", false)) text else existing + text
-        val b = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, newText) }
-        if (!n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)) throw CmdError("failed", "This input did not accept text.")
-        return JSONObject().put("typed", text.length).put("cleared", args.optBoolean("clear", false))
+
+        if (n.isEditable) {
+            val existing = if (n.isShowingHintText) "" else (n.text?.toString() ?: "")
+            val newText = if (clear) text else existing + text
+            val b = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, newText) }
+            if (n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)) {
+                Thread.sleep(150)
+                n.refresh()
+                val now = n.text?.toString() ?: ""
+                if (text.isEmpty() || now.contains(text.take(40))) return typed(text, clear, "set_text")
+            }
+        }
+        // Some apps (like Samsung Notes) ignore set-text. Paste the text instead.
+        if (paste(svc, n, text, clear)) return typed(text, clear, "paste")
+        throw CmdError("failed", "This input did not accept text.")
+    }
+
+    private fun typed(text: String, clear: Boolean, how: String): JSONObject =
+        JSONObject().put("typed", text.length).put("cleared", clear).put("method", how)
+
+    private fun onMain(block: () -> Unit) {
+        val latch = CountDownLatch(1)
+        Handler(Looper.getMainLooper()).post {
+            try { block() } finally { latch.countDown() }
+        }
+        latch.await(2, TimeUnit.SECONDS)
+    }
+
+    private fun paste(svc: PhoneAccessibilityService, node: AccessibilityNodeInfo, text: String, clear: Boolean): Boolean {
+        val cm = svc.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        node.refresh()
+        val before = node.text?.toString() ?: ""
+        if (clear && before.isNotEmpty()) {
+            val sel = Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, before.length)
+            }
+            node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, sel)
+        }
+        onMain { cm.setPrimaryClip(ClipData.newPlainText("${Config.APP_NAME} text", text)) }
+        Thread.sleep(120)
+        var ok = node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        if (!ok) {
+            // The focused input may be a child or the real editor got focus after the tap.
+            val f = svc.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            if (f != null && !ScreenReader.isSensitive(f)) ok = f.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        }
+        Thread.sleep(300)
+        // Don't leave the text on the clipboard.
+        onMain { try { if (Build.VERSION.SDK_INT >= 28) cm.clearPrimaryClip() } catch (e: Exception) { } }
+        return ok
     }
 
     fun pressKey(svc: PhoneAccessibilityService, key: String): JSONObject {
@@ -232,6 +345,7 @@ object Actions {
             if (a.pkg == svc.packageName) continue
             val o = JSONObject().put("name", a.name).put("package", a.pkg)
             if (Prefs.isBlocked(a.pkg)) o.put("blocked", true)
+            else if (!Prefs.isAllowed(a.pkg)) o.put("allowed", false)
             arr.put(o)
         }
         return JSONObject().put("apps", arr).put("count", arr.length())
@@ -251,6 +365,7 @@ object Actions {
         val app = findApp(svc, name)
         if (app.pkg == svc.packageName) throw CmdError("blocked_app", "The AI can't open ${Config.APP_NAME} itself.")
         if (Prefs.isBlocked(app.pkg)) throw CmdError("blocked_app", "${app.name} is blocked for AI control (banking or payment).")
+        if (!Prefs.isAllowed(app.pkg)) throw CmdError("app_not_allowed", "${app.name} is not in the user's allowed apps list.")
         val launch = svc.packageManager.getLaunchIntentForPackage(app.pkg)
             ?: throw CmdError("failed", "${app.name} can't be opened.")
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

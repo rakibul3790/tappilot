@@ -1,27 +1,36 @@
 package com.rakib.tappilot
 
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
-import android.widget.Button
+import android.view.animation.DecelerateInterpolator
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.rakib.tappilot.ui.Palette
+import com.rakib.tappilot.ui.Ui
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /**
  * On-screen popups drawn by the Accessibility service (no "draw over apps" permission needed):
- *  - Important action popup: Allow / Deny, denies by itself after 45 s.
- *  - New AI sign-in popup.
- *  - Small indicator at the top while View or Control is on (tap it to stop).
+ *  - Allow card for Important actions: Allow / Deny, denies by itself after 45 s.
+ *  - New AI sign-in card.
+ * Also starts the Dynamic Island and the AI cursor when the service comes up.
  */
 object ApprovalOverlay {
     enum class Answer { ALLOW, DENY, TIMEOUT, UNAVAILABLE }
@@ -29,8 +38,10 @@ object ApprovalOverlay {
     private val main = Handler(Looper.getMainLooper())
     private var svc: PhoneAccessibilityService? = null
     private var popup: Popup? = null
-    private var indicator: View? = null
-    private val modeListener: () -> Unit = { updateIndicator() }
+    private val modeListener: () -> Unit = {
+        IslandOverlay.onMode()
+        if (ModeManager.mode != Mode.CONTROL) CursorOverlay.hideNow()
+    }
 
     /** True while any popup waits for the user. Commands are refused meanwhile. */
     @Volatile
@@ -39,26 +50,22 @@ object ApprovalOverlay {
 
     private class Popup(val cmdId: String?, val view: View, val done: (Answer) -> Unit, val tick: Runnable)
 
-    private const val ACC = 0xFF2E6B5E.toInt()
-    private const val AMBER = 0xFFA06A1A.toInt()
-    private const val DANGER = 0xFFB5473A.toInt()
-    private const val T1 = 0xFF1C1C1C.toInt()
-    private const val T2 = 0xFF6B6B6B.toInt()
-
     fun onServiceUp(s: PhoneAccessibilityService) {
         main.post {
             svc = s
+            IslandOverlay.attach(s)
+            CursorOverlay.attach(s)
             ModeManager.removeListener(modeListener)
             ModeManager.addListener(modeListener)
-            updateIndicator()
         }
     }
 
     fun onServiceDown() {
         main.post {
             finish(Answer.UNAVAILABLE)
-            removeIndicator()
             ModeManager.removeListener(modeListener)
+            IslandOverlay.detach()
+            CursorOverlay.detach()
             svc = null
         }
     }
@@ -66,15 +73,6 @@ object ApprovalOverlay {
     private fun wm(): WindowManager? = svc?.getSystemService(WindowManager::class.java)
 
     private fun dp(v: Int): Int = ((svc?.resources?.displayMetrics?.density ?: 3f) * v).toInt()
-
-    private fun params(gravity: Int, fullWidth: Boolean): WindowManager.LayoutParams =
-        WindowManager.LayoutParams(
-            if (fullWidth) WindowManager.LayoutParams.MATCH_PARENT else WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
-        ).apply { this.gravity = gravity }
 
     private fun roundBg(color: Int, radius: Int, stroke: Int = 0): GradientDrawable = GradientDrawable().apply {
         setColor(color)
@@ -87,76 +85,155 @@ object ApprovalOverlay {
             text = s
             textSize = size
             setTextColor(color)
-            if (bold) typeface = Typeface.DEFAULT_BOLD
+            typeface = if (bold) Typeface.create("sans-serif-medium", Typeface.NORMAL) else Typeface.DEFAULT
         }
 
-    private fun card(title: String, lines: List<Pair<String, Int>>, allowLabel: String,
-                     onAnswer: (Boolean) -> Unit, countdown: TextView): View {
-        val box = LinearLayout(svc).apply {
+    /** Circle that empties as time runs out, with seconds inside. */
+    @SuppressLint("ViewConstructor")
+    private class Ring(ctx: Context, val p: Palette, val total: Long, val end: Long) : View(ctx) {
+        private val d = ctx.resources.displayMetrics.density
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeWidth = 3 * d }
+        private val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER; textSize = 12 * d; typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        }
+        override fun onDraw(c: Canvas) {
+            val left = (end - SystemClock.elapsedRealtime()).coerceAtLeast(0)
+            val f = left.toFloat() / total
+            val r = RectF(3 * d, 3 * d, width - 3 * d, height - 3 * d)
+            paint.color = p.line
+            c.drawArc(r, 0f, 360f, false, paint)
+            paint.color = if (left < 10_000) p.danger else p.amber
+            c.drawArc(r, -90f, 360f * f, false, paint)
+            tp.color = p.t1
+            c.drawText(((left + 999) / 1000).toString(), width / 2f, height / 2f + 4 * d, tp)
+            if (left > 0) postInvalidateDelayed(200)
+        }
+    }
+
+    private fun avatarColor(name: String): Int {
+        val n = name.lowercase()
+        return when {
+            n.contains("claude") -> 0xFFD97757.toInt()
+            n.contains("gpt") || n.contains("openai") -> 0xFF10A37F.toInt()
+            n.contains("gemini") -> 0xFF4C8DF6.toInt()
+            else -> 0xFF5D6B8A.toInt()
+        }
+    }
+
+    private fun card(p: Palette, ai: String, kicker: String, title: String, details: List<Pair<String, String>>, warn: String,
+                     allowLabel: String, timeoutMs: Long, end: Long, onAnswer: (Boolean) -> Unit): View {
+        val s = svc!!
+        val box = LinearLayout(s).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundBg(Color.WHITE, 22, 0xFFE8E6E1.toInt())
-            setPadding(dp(20), dp(18), dp(20), dp(16))
-            elevation = dp(8).toFloat()
+            background = roundBg(p.surf, 24, p.line)
+            setPadding(dp(20), dp(18), dp(20), dp(14))
+            elevation = dp(10).toFloat()
         }
-        box.addView(text(title, 17f, T1, true))
-        for ((line, color) in lines) {
-            box.addView(text(line, 14f, color).apply { setPadding(0, dp(6), 0, 0) })
+        // head: avatar, "Claude wants to", title, ring
+        val head = LinearLayout(s).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val av = TextView(s).apply {
+            text = ai.take(1).uppercase()
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            textSize = 17f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            background = roundBg(avatarColor(ai), 21)
         }
-        val row = LinearLayout(svc).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(16), 0, 0)
+        head.addView(av, LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginEnd = dp(12) })
+        val col = LinearLayout(s).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(text(kicker, 13f, p.t2))
+        col.addView(text(title, 17f, p.t1, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
+        head.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        head.addView(Ring(s, p, timeoutMs, end), LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(8) })
+        box.addView(head)
+
+        if (details.isNotEmpty()) {
+            val det = LinearLayout(s).apply {
+                orientation = LinearLayout.VERTICAL
+                background = roundBg(p.surf2, 14)
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+            }
+            for ((k, v) in details) {
+                val r = LinearLayout(s).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(3), 0, dp(3)) }
+                r.addView(text(k.uppercase(), 10.5f, p.t3, true).apply { letterSpacing = 0.08f; setPadding(0, dp(2), 0, 0) },
+                    LinearLayout.LayoutParams(dp(54), LinearLayout.LayoutParams.WRAP_CONTENT))
+                r.addView(text(v, 13.5f, p.t1).apply { maxLines = 3; ellipsize = TextUtils.TruncateAt.END },
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                det.addView(r)
+            }
+            box.addView(det, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(14)
+            })
         }
+        if (warn.isNotBlank()) {
+            val w = LinearLayout(s).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(12), 0, 0) }
+            w.addView(View(s).apply { background = roundBg(p.amber, 4) }, LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(8) })
+            w.addView(text("Important · $warn", 13f, p.amber, true))
+            box.addView(w)
+        }
+        val row = LinearLayout(s).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(16), 0, 0) }
         val shownAt = SystemClock.elapsedRealtime()
-        val deny = Button(svc).apply {
-            text = "Deny"
-            setTextColor(DANGER)
-            background = roundBg(Color.WHITE, 14, 0xFFE8E6E1.toInt())
+        val deny = text("Deny", 15f, p.danger, true).apply {
+            gravity = Gravity.CENTER
+            background = roundBg(p.surf, 14, p.danger)
             setOnClickListener { onAnswer(false) }
         }
-        val allow = Button(svc).apply {
-            text = allowLabel
-            setTextColor(Color.WHITE)
-            background = roundBg(ACC, 14)
+        val allow = text(allowLabel, 15f, Color.WHITE, true).apply {
+            gravity = Gravity.CENTER
+            background = roundBg(p.ok, 14)
             // Ignore taps in the first second so a stray tap can't approve.
             setOnClickListener { if (SystemClock.elapsedRealtime() - shownAt > 1000) onAnswer(true) }
         }
-        row.addView(deny, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(6) })
-        row.addView(allow, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginStart = dp(6) })
+        row.addView(deny, LinearLayout.LayoutParams(0, dp(50), 1f).apply { marginEnd = dp(6) })
+        row.addView(allow, LinearLayout.LayoutParams(0, dp(50), 1f).apply { marginStart = dp(6) })
         box.addView(row)
-        countdown.setPadding(0, dp(10), 0, 0)
-        countdown.gravity = Gravity.CENTER
-        box.addView(countdown)
-        val outer = LinearLayout(svc).apply {
+        box.addView(text("Denies by itself if you do nothing", 12f, p.t3).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, 0)
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        val outer = FrameLayout(s).apply {
             setPadding(dp(12), dp(12), dp(12), dp(28))
-            addView(box, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            addView(box, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
         }
+        box.translationY = dp(60).toFloat()
+        box.alpha = 0f
+        box.animate().translationY(0f).alpha(1f).setDuration(260).setInterpolator(DecelerateInterpolator()).start()
         return outer
     }
 
     /** Main thread only. Shows a popup that ends with an answer exactly once. */
-    private fun show(cmdId: String?, title: String, lines: List<Pair<String, Int>>, allowLabel: String,
-                     timeoutMs: Long, done: (Answer) -> Unit): Boolean {
+    private fun show(cmdId: String?, ai: String, kicker: String, title: String, details: List<Pair<String, String>>, warn: String,
+                     allowLabel: String, timeoutMs: Long, done: (Answer) -> Unit): Boolean {
+        val s = svc ?: return false
         val w = wm() ?: return false
         if (popup != null) return false
-        val countdown = text("", 12f, T2)
+        val p = Ui.resolve(s)
         val end = SystemClock.elapsedRealtime() + timeoutMs
-        lateinit var p: Popup
+        lateinit var pp: Popup
         val tick = object : Runnable {
             override fun run() {
-                val left = ((end - SystemClock.elapsedRealtime()) / 1000).coerceAtLeast(0)
-                countdown.text = "Denies by itself in 0:%02d if you do nothing".format(left)
-                if (left <= 0) finish(Answer.TIMEOUT) else main.postDelayed(this, 500)
+                if (SystemClock.elapsedRealtime() >= end) finish(Answer.TIMEOUT) else main.postDelayed(this, 500)
             }
         }
-        val view = card(title, lines, allowLabel, { allow -> finish(if (allow) Answer.ALLOW else Answer.DENY) }, countdown)
-        p = Popup(cmdId, view, done, tick)
+        val view = card(p, ai, kicker, title, details, warn, allowLabel, timeoutMs, end) { allow ->
+            finish(if (allow) Answer.ALLOW else Answer.DENY)
+        }
+        pp = Popup(cmdId, view, done, tick)
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.BOTTOM }
         try {
-            w.addView(view, params(Gravity.BOTTOM, true))
+            w.addView(view, lp)
         } catch (e: Exception) {
             return false
         }
-        popup = p
+        popup = pp
         busy = true
+        if (cmdId != null) IslandOverlay.onApproval(ai, title, end)
         tick.run()
         return true
     }
@@ -167,18 +244,16 @@ object ApprovalOverlay {
         busy = false
         main.removeCallbacks(p.tick)
         try { wm()?.removeView(p.view) } catch (e: Exception) { }
+        if (p.cmdId != null) IslandOverlay.onApprovalEnd()
         p.done(answer)
     }
 
     /** Called from the command thread. Blocks until the user answers or 45 s pass. */
-    fun askImportant(ai: String, action: String, intent: String, reason: String, cmdId: String): Answer {
+    fun askImportant(ai: String, title: String, details: List<Pair<String, String>>, reason: String, cmdId: String): Answer {
         val result = AtomicReference(Answer.UNAVAILABLE)
         val latch = CountDownLatch(1)
         main.post {
-            val lines = mutableListOf("$ai wants to:" to T2, action to T1)
-            if (intent.isNotBlank()) lines.add("Reason given: \u201C${intent.take(160)}\u201D" to T2)
-            lines.add(reason to AMBER)
-            val shown = show(cmdId, "Important action", lines, "Allow", Config.APPROVAL_SECONDS * 1000L) { a ->
+            val shown = show(cmdId, ai, "$ai wants to", title, details, reason, "Allow", Config.APPROVAL_SECONDS * 1000L) { a ->
                 result.set(a); latch.countDown()
             }
             if (!shown) latch.countDown()
@@ -192,12 +267,9 @@ object ApprovalOverlay {
 
     /** Main thread. Returns false if the popup can't be shown (then a notification is used). */
     fun showAiSignIn(name: String, host: String, ttlMs: Long, cb: (Boolean, String) -> Unit): Boolean {
-        val lines = listOf(
-            "$name is signing in to control this phone." to T1,
-            "From: $host" to T2,
-            "Deny if you didn't just add it." to AMBER,
-        )
-        return show(null, "New AI wants access", lines, "Allow", ttlMs.coerceIn(10_000L, 120_000L)) { a ->
+        val details = listOf("Name" to name, "From" to host)
+        return show(null, name, "New AI wants access", "$name wants to control this phone", details,
+            "Deny if you didn't just add it", "Allow", ttlMs.coerceIn(10_000L, 120_000L)) { a ->
             cb(a == Answer.ALLOW, name)
         }
     }
@@ -209,33 +281,5 @@ object ApprovalOverlay {
 
     fun cancelFor(cmdId: String) {
         main.post { if (popup?.cmdId == cmdId) finish(Answer.DENY) }
-    }
-
-    // ---------- indicator ----------
-    private fun updateIndicator() {
-        val mode = ModeManager.mode
-        if (mode == Mode.OFF) { removeIndicator(); return }
-        val w = wm() ?: return
-        removeIndicator()
-        val color = if (mode == Mode.CONTROL) ACC else AMBER
-        val v = text("\u25CF  ${Config.APP_NAME}: ${mode.label}   \u25A0 Stop", 12f, Color.WHITE, true).apply {
-            background = roundBg(color, 16)
-            setPadding(dp(14), dp(6), dp(14), dp(6))
-            setOnClickListener { ModeManager.set(Mode.OFF, "indicator") }
-        }
-        val lp = params(Gravity.TOP or Gravity.CENTER_HORIZONTAL, false).apply {
-            flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-            y = dp(34)
-        }
-        try {
-            w.addView(v, lp)
-            indicator = v
-        } catch (e: Exception) { }
-    }
-
-    private fun removeIndicator() {
-        val v = indicator ?: return
-        indicator = null
-        try { wm()?.removeView(v) } catch (e: Exception) { }
     }
 }

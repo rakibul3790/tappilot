@@ -7,6 +7,7 @@ class App : Application() {
         super.onCreate()
         instance = this
         Notifications.createChannels(this)
+        ModeManager.addListener { ControlTile.ping(this) }
     }
 
     companion object {

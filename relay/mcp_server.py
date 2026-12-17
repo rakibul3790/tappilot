@@ -9,6 +9,7 @@ log = logging.getLogger("tappilot.mcp")
 
 _INTENT = {"type": "string", "description": "Short plain reason for this step, shown to the user in the log and in approval popups."}
 _IMPORTANT = {"type": "boolean", "description": "Set true if this step sends, posts, deletes, installs, uninstalls, changes a setting, shares/uploads, or pays/buys. The user must approve it on the phone."}
+_NEXT = {"type": "string", "description": "Short plain next step you plan after this one, shown on the phone's status island (for example \"Type the title\")."}
 _ELEMENT = {"type": "string", "description": "Element id from the latest get_screen (for example \"e12\")."}
 
 
@@ -16,6 +17,7 @@ def _action(props, required=()):
     p = dict(props)
     p["intent"] = _INTENT
     p["important"] = _IMPORTANT
+    p["next_step"] = _NEXT
     return {"type": "object", "properties": p, "required": list(required), "additionalProperties": False}
 
 
@@ -86,7 +88,8 @@ INSTRUCTIONS = (
     "Before tapping, call get_screen and act on element ids; use coordinates only as a fallback. "
     "After each action check the screen again to confirm it worked. "
     "Set important=true for anything that sends, posts, deletes, installs, changes settings, shares or pays; "
-    "the user approves those on the phone and may deny. Never try to read or enter passwords, PINs, OTPs or "
+    "the user approves those on the phone and may deny. Fill intent and next_step in plain words; the phone shows them. "
+    "Never try to read or enter passwords, PINs, OTPs or "
     "banking details; those are blocked. If the phone is offline, locked or in Off/View mode, tell the user."
 )
 

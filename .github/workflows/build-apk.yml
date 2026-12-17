@@ -50,14 +50,17 @@ jobs:
 
       - name: Name the APK
         run: |
+          VER=$(sed -n 's/^val appVersion = "\(.*\)"/\1/p' app/build.gradle.kts)
+          test -n "$VER"
+          echo "APK_NAME=TapPilot-$VER.apk" >> "$GITHUB_ENV"
           mkdir -p out
-          cp app/build/outputs/apk/debug/app-debug.apk out/TapPilot-1.0.0.apk
-          sha256sum out/TapPilot-1.0.0.apk
+          cp app/build/outputs/apk/debug/app-debug.apk "out/TapPilot-$VER.apk"
+          sha256sum "out/TapPilot-$VER.apk"
 
       - uses: actions/upload-artifact@v4
         with:
           name: TapPilot-apk
-          path: android/out/TapPilot-1.0.0.apk
+          path: android/out/${{ env.APK_NAME }}
           retention-days: 14
 
       - name: Attach APK to a release
@@ -67,8 +70,8 @@ jobs:
           TAG: ${{ inputs.release_tag }}
         run: |
           if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" out/TapPilot-1.0.0.apk --clobber
+            gh release upload "$TAG" "out/$APK_NAME" --clobber
           else
-            gh release create "$TAG" out/TapPilot-1.0.0.apk --target "$GITHUB_SHA" \
+            gh release create "$TAG" "out/$APK_NAME" --target "$GITHUB_SHA" \
               --title "TapPilot $TAG" --notes "Debug APK for testing. Not tested on a phone yet."
           fi

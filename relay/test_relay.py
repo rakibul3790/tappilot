@@ -453,3 +453,10 @@ def test_repair_kicks_old_phone_and_unpair(srv):
 def test_rate_limited_registration(srv):
     codes = [httpx.post(srv.base + "/register", json={"redirect_uris": ["https://a.example/cb"]}).status_code for _ in range(8)]
     assert 429 in codes
+
+
+def test_action_tools_accept_next_step():
+    from mcp_server import TOOL_BY_NAME, _check_args
+    schema = TOOL_BY_NAME["tap"]["inputSchema"]
+    assert _check_args(schema, {"element_id": "e1", "next_step": "Type the title"}) is None
+    assert _check_args(schema, {"element_id": "e1", "next_step": 3}) is not None

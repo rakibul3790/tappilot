@@ -1,7 +1,9 @@
 package com.rakib.tappilot
 
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
+import org.json.JSONObject
 
 /** Plain settings. The device token is NOT here; it lives in SecureStore. */
 object Prefs {
@@ -17,8 +19,35 @@ object Prefs {
         set(v) = sp.edit().putString("mcp_url", v).apply()
 
     var autoOffMinutes: Int
-        get() = sp.getInt("auto_off", 30)
-        set(v) = sp.edit().putInt("auto_off", v).apply()
+        get() = sp.getInt("auto_off2", 15).let { if (it in Config.AUTO_OFF_CHOICES) it else 15 }
+        set(v) = sp.edit().putInt("auto_off2", v).apply()
+
+    /** "system", "light" or "dark". */
+    var theme: String
+        get() = sp.getString("theme", "system") ?: "system"
+        set(v) = sp.edit().putString("theme", v).apply()
+
+    /** Dynamic Island style 1..4 (1 = Classic, the default). */
+    var islandStyle: Int
+        get() = sp.getInt("island_style", 1).coerceIn(1, 4)
+        set(v) = sp.edit().putInt("island_style", v.coerceIn(1, 4)).apply()
+
+    var vibrate: Boolean
+        get() = sp.getBoolean("vibrate", true)
+        set(v) = sp.edit().putBoolean("vibrate", v).apply()
+
+    var showCursor: Boolean
+        get() = sp.getBoolean("cursor", true)
+        set(v) = sp.edit().putBoolean("cursor", v).apply()
+
+    /** "all" = every app except blocked ones, "pick" = only apps in [allowedApps]. */
+    var appsMode: String
+        get() = sp.getString("apps_mode", "all") ?: "all"
+        set(v) = sp.edit().putString("apps_mode", v).apply()
+
+    var allowedApps: Set<String>
+        get() = sp.getStringSet("allowed", null)?.toSet() ?: emptySet()
+        set(v) = sp.edit().putStringSet("allowed", v.toSet()).apply()
 
     var blockedApps: Set<String>
         get() = sp.getStringSet("blocked", null)?.toSet() ?: Config.DEFAULT_BLOCKED.toSet()
@@ -32,7 +61,42 @@ object Prefs {
         return Config.BLOCKED_PACKAGE_WORDS.any { lower.contains(it) }
     }
 
+    @Volatile private var homePkg: String? = null
+
+    /** Home screen app, so the AI can always get around even with "Only apps I pick". */
+    private fun launcherPackage(): String? {
+        homePkg?.let { return it }
+        val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val p = try { App.instance.packageManager.resolveActivity(i, 0)?.activityInfo?.packageName } catch (e: Exception) { null }
+        homePkg = p
+        return p
+    }
+
+    /** False when "Only apps I pick" is on and this app was not picked. Blocked apps are checked separately. */
+    fun isAllowed(pkg: String?): Boolean {
+        if (appsMode != "pick") return true
+        if (pkg.isNullOrEmpty()) return true
+        if (pkg == App.instance.packageName) return true
+        if (pkg in Config.ALWAYS_REACHABLE) return true
+        if (pkg == launcherPackage()) return true
+        return pkg in allowedApps
+    }
+
+    // ----- per-AI mode: ai id -> "view" or "control" -----
+    private fun aiModes(): JSONObject = try { JSONObject(sp.getString("ai_modes", "{}") ?: "{}") } catch (e: Exception) { JSONObject() }
+
+    fun aiMode(aiId: String?): String {
+        if (aiId.isNullOrEmpty()) return "control"
+        return aiModes().optString(aiId, "control")
+    }
+
+    fun setAiMode(aiId: String, mode: String) {
+        val o = aiModes()
+        if (mode == "control") o.remove(aiId) else o.put(aiId, mode)
+        sp.edit().putString("ai_modes", o.toString()).apply()
+    }
+
     fun clearLink() {
-        sp.edit().remove("mcp_url").apply()
+        sp.edit().remove("mcp_url").remove("ai_modes").apply()
     }
 }

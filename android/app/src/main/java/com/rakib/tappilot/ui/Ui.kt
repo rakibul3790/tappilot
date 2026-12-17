@@ -1,7 +1,8 @@
 package com.rakib.tappilot.ui
 
 import android.content.Context
-import android.graphics.Color
+import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.InputType
@@ -9,23 +10,73 @@ import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.rakib.tappilot.Prefs
 
-/** Small helpers so screens can be built in code (no XML layouts). Colors follow the approved design. */
+/** Flat colors: warm paper, ink, one cobalt accent. No gradients. */
+class Palette(
+    val dark: Boolean,
+    val bg: Int, val surf: Int, val surf2: Int, val line: Int,
+    val t1: Int, val t2: Int, val t3: Int,
+    val acc: Int, val accBg: Int,
+    val amber: Int, val amberBg: Int,
+    val danger: Int, val dangerBg: Int,
+    val ok: Int, val okBg: Int,
+    val ink: Int, val onInk: Int,
+)
+
+/** Small helpers so screens can be built in code (no XML layouts). */
 object Ui {
-    const val BG = 0xFFF8F7F4.toInt()
-    const val CARD = Color.WHITE
-    const val LINE = 0xFFE8E6E1.toInt()
-    const val ACC = 0xFF2E6B5E.toInt()
-    const val ACC_BG = 0xFFE6F0ED.toInt()
-    const val AMBER = 0xFFA06A1A.toInt()
-    const val AMBER_BG = 0xFFFBF1E2.toInt()
-    const val DANGER = 0xFFB5473A.toInt()
-    const val OK = 0xFF2F8A57.toInt()
-    const val T1 = 0xFF1C1C1C.toInt()
-    const val T2 = 0xFF6B6B6B.toInt()
-    const val T3 = 0xFF9A9893.toInt()
+    val LIGHT = Palette(
+        dark = false,
+        bg = 0xFFF3F0E8.toInt(), surf = 0xFFFFFCF6.toInt(), surf2 = 0xFFEAE6DB.toInt(), line = 0xFFE0DACC.toInt(),
+        t1 = 0xFF16161A.toInt(), t2 = 0xFF5D5A52.toInt(), t3 = 0xFF9A958A.toInt(),
+        acc = 0xFF2B44D6.toInt(), accBg = 0xFFE2E6FA.toInt(),
+        amber = 0xFFA86400.toInt(), amberBg = 0xFFF6E9D0.toInt(),
+        danger = 0xFFC2361F.toInt(), dangerBg = 0xFFF8E3DE.toInt(),
+        ok = 0xFF2C7A4B.toInt(), okBg = 0xFFE0EFE5.toInt(),
+        ink = 0xFF16161A.toInt(), onInk = 0xFFF8F5EE.toInt(),
+    )
+    val DARK = Palette(
+        dark = true,
+        bg = 0xFF131210.toInt(), surf = 0xFF1C1B18.toInt(), surf2 = 0xFF262420.toInt(), line = 0xFF2F2D28.toInt(),
+        t1 = 0xFFF2EFE7.toInt(), t2 = 0xFFA9A499.toInt(), t3 = 0xFF6F6B62.toInt(),
+        acc = 0xFF8193FF.toInt(), accBg = 0xFF1F2547.toInt(),
+        amber = 0xFFE5A33C.toInt(), amberBg = 0xFF33270F.toInt(),
+        danger = 0xFFF07560.toInt(), dangerBg = 0xFF3A1C16.toInt(),
+        ok = 0xFF5DC48B.toInt(), okBg = 0xFF15301F.toInt(),
+        ink = 0xFFF2EFE7.toInt(), onInk = 0xFF131210.toInt(),
+    )
+
+    @Volatile
+    var p: Palette = LIGHT
+        private set
+
+    /** Picks light or dark from the Theme setting (System follows the phone). */
+    fun resolve(ctx: Context): Palette {
+        val dark = when (Prefs.theme) {
+            "dark" -> true
+            "light" -> false
+            else -> (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        }
+        p = if (dark) DARK else LIGHT
+        return p
+    }
+
+    val BG get() = p.bg
+    val CARD get() = p.surf
+    val LINE get() = p.line
+    val ACC get() = p.acc
+    val ACC_BG get() = p.accBg
+    val AMBER get() = p.amber
+    val AMBER_BG get() = p.amberBg
+    val DANGER get() = p.danger
+    val OK get() = p.ok
+    val T1 get() = p.t1
+    val T2 get() = p.t2
+    val T3 get() = p.t3
 
     fun dp(ctx: Context, v: Int): Int = (ctx.resources.displayMetrics.density * v).toInt()
 
@@ -47,6 +98,11 @@ object Ui {
             }
         }
 
+    /** Small spaced capitals used above sections. */
+    fun caps(ctx: Context, s: String, color: Int = T3): TextView = text(ctx, s.uppercase(), 11f, color, bold = true).apply {
+        letterSpacing = 0.08f
+    }
+
     fun column(ctx: Context, padH: Int = 0, padV: Int = 0): LinearLayout = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(ctx, padH), dp(ctx, padV), dp(ctx, padH), dp(ctx, padV))
@@ -58,7 +114,7 @@ object Ui {
     }
 
     fun card(ctx: Context): LinearLayout = column(ctx, 16, 14).apply {
-        background = bg(ctx, CARD, 18, LINE)
+        background = bg(ctx, CARD, 16, LINE)
     }
 
     fun lp(ctx: Context, top: Int = 12): LinearLayout.LayoutParams =
@@ -71,13 +127,16 @@ object Ui {
             isAllCaps = false
             textSize = 14f
             stateListAnimator = null
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             when (style) {
-                "primary" -> { setTextColor(Color.WHITE); background = bg(ctx, ACC, 14) }
-                "danger" -> { setTextColor(Color.WHITE); background = bg(ctx, DANGER, 14) }
-                "ghost" -> { setTextColor(T1); background = bg(ctx, CARD, 14, LINE) }
+                "primary" -> { setTextColor(p.onInk); background = bg(ctx, p.ink, 12) }
+                "accent" -> { setTextColor(0xFFFFFFFF.toInt()); background = bg(ctx, p.acc, 12) }
+                "danger" -> { setTextColor(0xFFFFFFFF.toInt()); background = bg(ctx, p.danger, 12) }
+                "ghost" -> { setTextColor(T1); background = bg(ctx, CARD, 12, LINE) }
                 "link" -> { setTextColor(ACC); background = null }
             }
             minHeight = dp(ctx, 44)
+            minimumHeight = dp(ctx, 44)
             setOnClickListener { onClick() }
         }
 
@@ -92,11 +151,85 @@ object Ui {
         isSingleLine = true
     }
 
-    fun label(ctx: Context, s: String): TextView = text(ctx, s, 12.5f, T2, bold = true).apply {
-        setPadding(dp(ctx, 4), dp(ctx, 20), 0, 0)
+    fun label(ctx: Context, s: String): TextView = caps(ctx, s).apply {
+        setPadding(dp(ctx, 4), dp(ctx, 22), 0, dp(ctx, 2))
     }
 
     fun spacer(ctx: Context, h: Int): View = View(ctx).apply {
         layoutParams = LinearLayout.LayoutParams(1, dp(ctx, h))
+    }
+
+    /** A drawable from res/drawable by name, tinted. Null if missing (keeps code free of R). */
+    fun icon(ctx: Context, name: String, color: Int, sizeDp: Int = 22): ImageView? {
+        val id = ctx.resources.getIdentifier(name, "drawable", ctx.packageName)
+        if (id == 0) return null
+        return ImageView(ctx).apply {
+            setImageResource(id)
+            imageTintList = ColorStateList.valueOf(color)
+            layoutParams = LinearLayout.LayoutParams(dp(ctx, sizeDp), dp(ctx, sizeDp))
+        }
+    }
+
+    /** The app logo (not tinted). */
+    fun logo(ctx: Context, sizeDp: Int): View {
+        val id = ctx.resources.getIdentifier("ic_logo", "drawable", ctx.packageName)
+        if (id == 0) return View(ctx).apply { background = bg(ctx, p.ink, sizeDp / 4) }
+        return ImageView(ctx).apply { setImageResource(id) }
+    }
+
+    /** Small rounded square with an icon, used for copy buttons. */
+    fun iconButton(ctx: Context, name: String, fallback: String, onClick: () -> Unit): View {
+        val box = LinearLayout(ctx).apply {
+            gravity = Gravity.CENTER
+            background = bg(ctx, CARD, 12, LINE)
+            setOnClickListener { onClick() }
+            contentDescription = fallback
+        }
+        val ic = icon(ctx, name, T1, 18)
+        if (ic != null) box.addView(ic) else box.addView(text(ctx, fallback, 12.5f, T1, bold = true))
+        return box
+    }
+
+    /** On/off switch drawn flat. */
+    fun toggle(ctx: Context, on: Boolean, onChange: (Boolean) -> Unit): View {
+        val track = LinearLayout(ctx).apply {
+            gravity = if (on) Gravity.END or Gravity.CENTER_VERTICAL else Gravity.START or Gravity.CENTER_VERTICAL
+            background = bg(ctx, if (on) p.acc else p.surf2, 14, if (on) 0 else LINE)
+            setPadding(dp(ctx, 3), 0, dp(ctx, 3), 0)
+            setOnClickListener { onChange(!on) }
+        }
+        track.addView(View(ctx).apply { background = bg(ctx, if (on) 0xFFFFFFFF.toInt() else p.t3, 11) },
+            LinearLayout.LayoutParams(dp(ctx, 22), dp(ctx, 22)))
+        track.layoutParams = LinearLayout.LayoutParams(dp(ctx, 48), dp(ctx, 28))
+        return track
+    }
+
+    /** Segmented choice. The selected item is filled with [selColor]. */
+    fun segmented(ctx: Context, items: List<Pair<String, String>>, selected: String, selColor: (String) -> Int = { p.ink },
+                  onPick: (String) -> Unit): LinearLayout {
+        val seg = row(ctx).apply {
+            background = bg(ctx, CARD, 14, LINE)
+            setPadding(dp(ctx, 4), dp(ctx, 4), dp(ctx, 4), dp(ctx, 4))
+        }
+        for ((key, label) in items) {
+            val sel = key == selected
+            val fill = selColor(key)
+            val fg = if (!sel) T2 else if (fill == p.ink) p.onInk else 0xFFFFFFFF.toInt()
+            val t = text(ctx, label, 13.5f, fg, bold = sel).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, dp(ctx, 10), 0, dp(ctx, 10))
+                if (sel) background = bg(ctx, fill, 10)
+                setOnClickListener { onPick(key) }
+            }
+            seg.addView(t, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        return seg
+    }
+
+    fun divider(ctx: Context): View = View(ctx).apply {
+        setBackgroundColor(LINE)
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1).apply {
+            topMargin = dp(ctx, 4); bottomMargin = dp(ctx, 4)
+        }
     }
 }

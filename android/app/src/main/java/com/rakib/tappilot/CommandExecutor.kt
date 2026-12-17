@@ -48,6 +48,7 @@ object CommandExecutor {
         val tool = msg.optString("tool")
         val args = msg.optJSONObject("args") ?: JSONObject()
         val ai = msg.optJSONObject("ai")?.optString("name")?.ifBlank { null } ?: "AI"
+        val aiId = msg.optJSONObject("ai")?.optString("id")?.ifBlank { null }
         val sentAt = msg.optLong("sent_at", 0)
         val ttl = msg.optLong("ttl_ms", 15_000)
         val serverNow = System.currentTimeMillis() + RelayService.serverOffsetMs
@@ -58,7 +59,7 @@ object CommandExecutor {
         try {
             if (cancelled.remove(id)) throw CmdError("cancelled", "The command was cancelled.")
             if (sentAt > 0 && serverNow - sentAt > ttl) throw CmdError("expired", "The command arrived too late and was not run.")
-            val out = execute(id, tool, args, ai)
+            val out = execute(id, tool, args, ai, aiId)
             result.put("ok", true).put("data", out.data)
             out.imageB64?.let { result.put("image_b64", it).put("mime", "image/jpeg") }
         } catch (e: CmdError) {
@@ -73,6 +74,10 @@ object CommandExecutor {
             result.put("ok", false).put("error", JSONObject().put("code", "failed").put("message", e.message ?: e.javaClass.simpleName))
             logResult = ActivityLog.Result.FAILED
         }
+        if (tool != "device_status") {
+            IslandOverlay.onCommandEnd()
+            CursorOverlay.idle()
+        }
         synchronized(recent) { recent[id] = result }
         cancelled.remove(id)
         RelayService.send(result)
@@ -81,7 +86,41 @@ object CommandExecutor {
 
     private class Out(val data: JSONObject, val imageB64: String? = null)
 
-    private fun execute(id: String, tool: String, args: JSONObject, ai: String): Out {
+    /** Plain words for the island: what the AI is doing now. */
+    private fun stepText(tool: String, args: JSONObject): String {
+        args.optString("intent").trim().takeIf { it.isNotEmpty() }?.let { return it.take(90) }
+        return when (tool) {
+            "screenshot" -> "Looking at the screen"
+            "get_screen" -> "Reading the screen"
+            "list_apps" -> "Checking your apps"
+            "wait_for_text" -> "Waiting for \"${args.optString("text").take(40)}\""
+            else -> ImportantDetector.summary(tool, args)
+        }
+    }
+
+    /** Title and detail rows for the Allow card. */
+    private fun cardInfo(svc: PhoneAccessibilityService, tool: String, args: JSONObject, pkg: String?): Pair<String, List<Pair<String, String>>> {
+        val rows = ArrayList<Pair<String, String>>()
+        if (pkg != null && tool != "open_app" && tool != "open_url") rows.add("App" to DeviceInfo.appLabel(svc, pkg))
+        val title = when (tool) {
+            "type_text" -> { rows.add("Text" to args.optString("text").take(160)); "Type text" }
+            "tap_text" -> { rows.add("Tap" to args.optString("text").take(80)); "Tap \"${args.optString("text").take(40)}\"" }
+            "tap", "long_press" -> {
+                val id = args.optString("element_id")
+                val label = if (id.isNotEmpty()) try { ScreenReader.labelOf(ScreenReader.node(id)).take(80) } catch (e: Exception) { "" } else ""
+                if (label.isNotBlank()) rows.add("Tap" to label)
+                if (tool == "tap") "Tap ${if (label.isNotBlank()) "\"${label.take(40)}\"" else "on screen"}" else "Long press"
+            }
+            "open_app" -> { rows.add("Open" to args.optString("name").take(60)); "Open ${args.optString("name").take(40)}" }
+            "open_url" -> { rows.add("Link" to args.optString("url").take(120)); "Open a link" }
+            "press_key" -> "Press ${args.optString("key")}"
+            else -> ImportantDetector.summary(tool, args)
+        }
+        args.optString("intent").trim().takeIf { it.isNotEmpty() }?.let { rows.add("Why" to it.take(160)) }
+        return title to rows
+    }
+
+    private fun execute(id: String, tool: String, args: JSONObject, ai: String, aiId: String?): Out {
         if (tool !in ALL_TOOLS) throw CmdError("unknown_tool", "The phone app doesn't know $tool.")
         val app = App.instance
         if (tool == "device_status") return Out(DeviceInfo.status(app))
@@ -91,6 +130,8 @@ object CommandExecutor {
         val svc = PhoneAccessibilityService.instance
             ?: throw CmdError("accessibility_off", "The ${Config.APP_NAME} Accessibility service is off. Ask the user to turn it on in the app.")
         if (tool !in VIEW_TOOLS && mode != Mode.CONTROL) throw CmdError("view_only", "The phone is in View only mode. Ask the user to switch Control on.")
+        val aiControl = Prefs.aiMode(aiId) != "view"
+        if (tool !in VIEW_TOOLS && !aiControl) throw CmdError("view_only", "This AI is set to View only on the phone. Ask the user to change it in the app.")
         if (DeviceInfo.isLocked(app)) throw CmdError("phone_locked", "The phone is locked. Ask the user to unlock it.")
         if (ApprovalOverlay.busy) throw CmdError("busy", "A popup is waiting for the user on the phone. Try again shortly.")
 
@@ -99,11 +140,19 @@ object CommandExecutor {
         if (Prefs.isBlocked(pkg) && tool != "list_apps" && !escapeKey) {
             throw CmdError("blocked_app", "The app on screen is blocked for AI control (banking or payment). Only back/home work here.")
         }
+        val freeTools = setOf("list_apps", "open_app")
+        if (!Prefs.isAllowed(pkg) && tool !in freeTools && !escapeKey) {
+            throw CmdError("app_not_allowed", "The app on screen is not in the user's allowed apps list. Use back/home or open an allowed app.")
+        }
+
+        Actions.aiName = ai
+        IslandOverlay.onCommand(ai, aiControl, stepText(tool, args), args.optString("next_step").take(90), tool !in VIEW_TOOLS)
 
         val reason = ImportantDetector.reason(svc, tool, args, pkg)
         if (reason != null) {
             RelayService.send(JSONObject().put("type", "progress").put("id", id).put("status", "awaiting_approval"))
-            when (ApprovalOverlay.askImportant(ai, ImportantDetector.summary(tool, args), args.optString("intent"), reason, id)) {
+            val (title, rows) = cardInfo(svc, tool, args, pkg)
+            when (ApprovalOverlay.askImportant(ai, title, rows, reason, id)) {
                 ApprovalOverlay.Answer.ALLOW -> Unit
                 ApprovalOverlay.Answer.DENY -> throw CmdError("denied_by_user", "The user denied this on the phone. Don't retry unless they ask.")
                 ApprovalOverlay.Answer.TIMEOUT -> throw CmdError("approval_timeout", "The user did not answer in ${Config.APPROVAL_SECONDS} seconds, so it was denied.")
@@ -113,9 +162,14 @@ object CommandExecutor {
             if (ModeManager.mode != Mode.CONTROL) throw CmdError("mode_off", "Control was switched off.")
         }
 
-        return when (tool) {
+        val out = when (tool) {
             "screenshot" -> {
-                val shot = Actions.screenshot(svc, args.optInt("max_size", 1024).coerceIn(320, 1600))
+                CursorOverlay.setHiddenForShot(true)
+                val shot = try {
+                    Actions.screenshot(svc, args.optInt("max_size", 1024).coerceIn(320, 1600))
+                } finally {
+                    CursorOverlay.setHiddenForShot(false)
+                }
                 Out(shot.info, shot.b64)
             }
             "get_screen" -> Out(ScreenReader.read(svc, args.optBoolean("include_all", false)))
@@ -132,5 +186,7 @@ object CommandExecutor {
             "open_url" -> Out(Actions.openUrl(svc, args.getString("url")))
             else -> throw CmdError("unknown_tool", tool)
         }
+        if (reason != null) IslandOverlay.onDone("Done · ${ImportantDetector.summary(tool, args).take(40)}")
+        return out
     }
 }
