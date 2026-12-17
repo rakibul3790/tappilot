@@ -1,0 +1,14 @@
+# secrets and local data never go in the repo
+.env
+*.db
+data/
+*.keystore
+*.jks
+# build output
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+__pycache__/
+*.pyc
+.pytest_cache/

@@ -1,0 +1,455 @@
+"""End-to-end tests: a real uvicorn server, a fake phone over WebSocket, and an MCP client over HTTP.
+
+Run:  python -m pytest -q test_relay.py
+"""
+import base64
+import hashlib
+import json
+import os
+import re
+import secrets
+import socket
+import sqlite3
+import tempfile
+import threading
+import time
+from urllib.parse import parse_qs, urlparse
+
+os.environ["TAPPILOT_NO_AUTOAPP"] = "1"
+
+import httpx
+import pytest
+import uvicorn
+from websockets.sync.client import connect as ws_connect
+
+from app import create_app
+from config import Settings
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+class Server:
+    def __init__(self, fetcher=None, **over):
+        self.port = free_port()
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.dir = tempfile.mkdtemp()
+        opts = dict(public_url=self.base, data_dir=self.dir, cmd_timeout=3, approval_timeout=4, rate_per_min=600)
+        opts.update(over)
+        self.settings = Settings(**opts)
+        self.app = create_app(self.settings, fetcher=fetcher)
+        cfg = uvicorn.Config(self.app, host="127.0.0.1", port=self.port, log_level="warning")
+        self.server = uvicorn.Server(cfg)
+        self.thread = threading.Thread(target=self.server.run, daemon=True)
+        self.thread.start()
+        for _ in range(100):
+            try:
+                httpx.get(self.base + "/healthz", timeout=0.5)
+                return
+            except httpx.HTTPError:
+                time.sleep(0.05)
+        raise RuntimeError("server did not start")
+
+    def stop(self):
+        self.server.should_exit = True
+        self.thread.join(5)
+
+    @property
+    def store(self):
+        return self.app.state.store
+
+
+class FakePhone:
+    """Answers commands like the Android app would."""
+
+    def __init__(self, server, token, approve_ai=True, handler=None):
+        self.server, self.token = server, token
+        self.approve_ai = approve_ai
+        self.handler = handler or (lambda m: {"ok": True, "data": {"echo": m["tool"], "args": m["args"]}})
+        self.seen, self.rpc_results, self.cancels = [], {}, []
+        self.ws = ws_connect(legacy=True, uri=server.base.replace("http", "ws") + "/phone/ws",
+                             additional_headers={"Authorization": "Bearer " + token})
+        self.welcome = json.loads(self.ws.recv(timeout=3))
+        self.alive = True
+        self.thread = threading.Thread(target=self.loop, daemon=True)
+        self.thread.start()
+
+    def loop(self):
+        try:
+            while self.alive:
+                msg = json.loads(self.ws.recv())
+                t = msg["type"]
+                if t == "cmd":
+                    self.seen.append(msg)
+                    out = self.handler(msg)
+                    if out is not None:
+                        out.update(type="result", id=msg["id"])
+                        self.ws.send(json.dumps(out))
+                elif t == "approve_ai":
+                    self.ws.send(json.dumps({"type": "approve_ai_result", "req_id": msg["req_id"],
+                                             "allow": self.approve_ai, "name": "My Claude"}))
+                elif t == "rpc_result":
+                    self.rpc_results[msg["rid"]] = msg
+                elif t == "cancel":
+                    self.cancels.append(msg["id"])
+        except Exception:
+            pass
+
+    def send(self, obj):
+        self.ws.send(json.dumps(obj))
+
+    def rpc(self, method, params=None):
+        rid = secrets.token_hex(4)
+        self.send({"type": "rpc", "rid": rid, "method": method, "params": params or {}})
+        for _ in range(100):
+            if rid in self.rpc_results:
+                return self.rpc_results[rid]
+            time.sleep(0.03)
+        raise AssertionError("no rpc result")
+
+    def close(self):
+        self.alive = False
+        self.ws.close()
+
+
+@pytest.fixture
+def srv():
+    s = Server()
+    yield s
+    s.stop()
+
+
+def pair(srv):
+    code, _ = srv.store.new_code("phone")
+    r = httpx.post(srv.base + "/phone/pair", json={"code": code, "device_name": "S24"})
+    assert r.status_code == 200, r.text
+    return r.json()["token"]
+
+
+def mcp(srv, token, method, params=None, mid=1):
+    body = {"jsonrpc": "2.0", "id": mid, "method": method}
+    if params is not None:
+        body["params"] = params
+    return httpx.post(srv.base + "/mcp", json=body, headers={"Authorization": "Bearer " + token,
+                                                            "Accept": "application/json, text/event-stream"}, timeout=20)
+
+
+def key_for(phone, name="Muse"):
+    res = phone.rpc("create_key", {"name": name})
+    assert res["ok"]
+    return res["data"]["key"]
+
+
+def pkce():
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    return verifier, challenge
+
+
+def oauth_signin(srv, phone, redirect="https://claude.ai/api/mcp/auth_callback"):
+    reg = httpx.post(srv.base + "/register", json={"client_name": "Claude", "redirect_uris": [redirect]})
+    assert reg.status_code == 201
+    client_id = reg.json()["client_id"]
+    verifier, challenge = pkce()
+    r = httpx.get(srv.base + "/authorize", params={
+        "response_type": "code", "client_id": client_id, "redirect_uri": redirect, "state": "xyz",
+        "code_challenge": challenge, "code_challenge_method": "S256", "resource": srv.base + "/mcp"})
+    assert r.status_code == 200 and "Connect Claude" in r.text
+    req = re.search(r"name=req value='([^']+)'", r.text).group(1)
+    code = phone.rpc("new_ai_code")["data"]["code"]
+    r = httpx.post(srv.base + "/authorize", data={"req": req, "code": code})
+    assert "Check your phone" in r.text
+    status = {}
+    for _ in range(100):
+        status = httpx.get(srv.base + "/authorize/status", params={"req": req}).json()
+        if "redirect" in status:
+            break
+        time.sleep(0.05)
+    return client_id, verifier, status
+
+
+# ------------------------------------------------------------------ tests
+
+def test_health_and_unauth(srv):
+    assert httpx.get(srv.base + "/healthz").json()["ok"] is True
+    r = httpx.post(srv.base + "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert r.status_code == 401
+    assert "resource_metadata=" in r.headers["www-authenticate"]
+    meta = httpx.get(srv.base + "/.well-known/oauth-protected-resource/mcp").json()
+    assert meta["resource"] == srv.base + "/mcp" and meta["authorization_servers"] == [srv.base]
+    asm = httpx.get(srv.base + "/.well-known/oauth-authorization-server").json()
+    assert asm["code_challenge_methods_supported"] == ["S256"] and asm["registration_endpoint"].endswith("/register")
+    assert httpx.get(srv.base + "/mcp").status_code == 405
+
+
+def test_pairing_code_one_time_and_wrong(srv):
+    code, _ = srv.store.new_code("phone")
+    assert httpx.post(srv.base + "/phone/pair", json={"code": "000000" if code != "000000" else "111111"}).status_code == 400
+    assert httpx.post(srv.base + "/phone/pair", json={"code": code}).status_code == 200
+    assert httpx.post(srv.base + "/phone/pair", json={"code": code}).status_code in (400, 429)
+
+
+def test_bad_phone_token_rejected(srv):
+    pair(srv)
+    with pytest.raises(Exception):
+        FakePhone(srv, "tpd_wrong")
+
+
+def test_no_plain_secrets_in_db(srv):
+    token = pair(srv)
+    phone = FakePhone(srv, token)
+    key = key_for(phone)
+    db = open(srv.settings.db_path, "rb").read() + b"".join(
+        open(os.path.join(srv.dir, f), "rb").read() for f in os.listdir(srv.dir) if f.endswith("-wal"))
+    assert token.encode() not in db and key.encode() not in db
+    phone.close()
+
+
+def test_mcp_initialize_list_and_call_with_key(srv):
+    phone = FakePhone(srv, pair(srv))
+    key = key_for(phone)
+    init = mcp(srv, key, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}).json()
+    assert init["result"]["protocolVersion"] == "2025-06-18"
+    assert init["result"]["serverInfo"]["name"] == "TapPilot"
+    note = httpx.post(srv.base + "/mcp", json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+                      headers={"Authorization": "Bearer " + key})
+    assert note.status_code == 202
+    tools = {t["name"] for t in mcp(srv, key, "tools/list").json()["result"]["tools"]}
+    assert {"device_status", "screenshot", "get_screen", "tap", "tap_text", "type_text", "press_key",
+            "open_app", "swipe", "scroll", "list_apps", "long_press", "open_url", "wait_for_text"} <= tools
+    res = mcp(srv, key, "tools/call", {"name": "tap_text", "arguments": {"text": "Send", "intent": "test"}}).json()["result"]
+    assert res["isError"] is False
+    assert json.loads(res["content"][0]["text"])["echo"] == "tap_text"
+    assert phone.seen[-1]["ai"]["name"] == "Muse" and phone.seen[-1]["ttl_ms"] > 0
+    phone.close()
+
+
+def test_x_header_key_works(srv):
+    phone = FakePhone(srv, pair(srv))
+    key = key_for(phone)
+    r = httpx.post(srv.base + "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}, headers={"X-TapPilot-Key": key})
+    assert r.json()["result"] == {}
+    phone.close()
+
+
+def test_bad_arguments_rejected_before_phone(srv):
+    phone = FakePhone(srv, pair(srv))
+    key = key_for(phone)
+    r = mcp(srv, key, "tools/call", {"name": "press_key", "arguments": {"key": "power"}}).json()["result"]
+    assert r["isError"] and "bad_arguments" in r["content"][0]["text"]
+    r = mcp(srv, key, "tools/call", {"name": "nope", "arguments": {}}).json()["result"]
+    assert r["isError"]
+    assert not phone.seen
+    phone.close()
+
+
+def test_image_result(srv):
+    def handler(m):
+        return {"ok": True, "data": {"width": 540, "height": 1170}, "image_b64": "aGVsbG8=", "mime": "image/jpeg"}
+    phone = FakePhone(srv, pair(srv), handler=handler)
+    key = key_for(phone)
+    res = mcp(srv, key, "tools/call", {"name": "screenshot", "arguments": {}}).json()["result"]
+    assert res["content"][1] == {"type": "image", "data": "aGVsbG8=", "mimeType": "image/jpeg"}
+    phone.close()
+
+
+def test_phone_offline_is_clear_and_fast(srv):
+    phone = FakePhone(srv, pair(srv))
+    key = key_for(phone)
+    phone.close()
+    time.sleep(0.3)
+    t = time.time()
+    res = mcp(srv, key, "tools/call", {"name": "tap", "arguments": {"element_id": "e1"}}).json()["result"]
+    assert res["isError"] and res["content"][0]["text"].startswith("phone_offline")
+    assert time.time() - t < 1.5
+    st = mcp(srv, key, "tools/call", {"name": "device_status", "arguments": {}}).json()["result"]
+    assert json.loads(st["content"][0]["text"])["online"] is False
+
+
+def test_phone_errors_pass_through(srv):
+    phone = FakePhone(srv, pair(srv), handler=lambda m: {"ok": False, "error": {"code": "phone_locked", "message": "The phone is locked."}})
+    key = key_for(phone)
+    res = mcp(srv, key, "tools/call", {"name": "get_screen", "arguments": {}}).json()["result"]
+    assert res["isError"] and res["content"][0]["text"] == "phone_locked: The phone is locked."
+    phone.close()
+
+
+def test_timeout_cancels_and_late_result_ignored(srv):
+    holder = {}
+
+    def handler(m):
+        holder["id"] = m["id"]
+        return None  # never answer
+    phone = FakePhone(srv, pair(srv), handler=handler)
+    key = key_for(phone)
+    t = time.time()
+    res = mcp(srv, key, "tools/call", {"name": "tap", "arguments": {"element_id": "e1"}}).json()["result"]
+    assert res["content"][0]["text"].startswith("timeout")
+    assert 2.5 < time.time() - t < 6
+    time.sleep(0.2)
+    assert holder["id"] in phone.cancels
+    phone.send({"type": "result", "id": holder["id"], "ok": True, "data": {}})  # late: must be ignored
+    phone.handler = lambda m: {"ok": True, "data": {"n": 2}}
+    res = mcp(srv, key, "tools/call", {"name": "tap", "arguments": {"element_id": "e2"}}).json()["result"]
+    assert json.loads(res["content"][0]["text"]) == {"n": 2}
+    phone.close()
+
+
+def test_approval_progress_extends_deadline(srv):
+    def handler(m):
+        phone.send({"type": "progress", "id": m["id"], "status": "awaiting_approval"})
+        def later():
+            time.sleep(4)  # longer than cmd_timeout=3
+            phone.send({"type": "result", "id": m["id"], "ok": False, "error": {"code": "denied", "message": "The user denied it."}})
+        threading.Thread(target=later, daemon=True).start()
+        return None
+    phone = FakePhone(srv, pair(srv), handler=handler)
+    key = key_for(phone)
+    res = mcp(srv, key, "tools/call", {"name": "tap_text", "arguments": {"text": "Send", "important": True}}).json()["result"]
+    assert res["content"][0]["text"].startswith("denied")
+    phone.close()
+
+
+def test_unique_command_ids(srv):
+    phone = FakePhone(srv, pair(srv))
+    key = key_for(phone)
+    for i in range(5):
+        mcp(srv, key, "tools/call", {"name": "tap", "arguments": {"element_id": f"e{i}"}}, mid=i)
+    ids = [m["id"] for m in phone.seen]
+    assert len(ids) == len(set(ids)) == 5
+    phone.close()
+
+
+def test_oauth_full_flow_and_refresh_and_revoke(srv):
+    phone = FakePhone(srv, pair(srv))
+    redirect = "https://claude.ai/api/mcp/auth_callback"
+    client_id, verifier, status = oauth_signin(srv, phone, redirect)
+    assert status["state"] == "approved"
+    q = parse_qs(urlparse(status["redirect"]).query)
+    assert q["state"] == ["xyz"] and status["redirect"].startswith(redirect)
+    code = q["code"][0]
+    bad = httpx.post(srv.base + "/token", data={"grant_type": "authorization_code", "code": code, "client_id": client_id,
+                                                "redirect_uri": redirect, "code_verifier": "x" * 50})
+    assert bad.status_code == 400  # wrong verifier burns the code and the grant
+    client_id, verifier, status = oauth_signin(srv, phone, redirect)
+    code = parse_qs(urlparse(status["redirect"]).query)["code"][0]
+    tok = httpx.post(srv.base + "/token", data={"grant_type": "authorization_code", "code": code, "client_id": client_id,
+                                                "redirect_uri": redirect, "code_verifier": verifier}).json()
+    access, refresh = tok["access_token"], tok["refresh_token"]
+    again = httpx.post(srv.base + "/token", data={"grant_type": "authorization_code", "code": code, "client_id": client_id,
+                                                  "redirect_uri": redirect, "code_verifier": verifier})
+    assert again.status_code == 400  # code is single use
+    assert mcp(srv, access, "ping").json()["result"] == {}
+    tok2 = httpx.post(srv.base + "/token", data={"grant_type": "refresh_token", "refresh_token": refresh, "client_id": client_id}).json()
+    assert "access_token" in tok2
+    reuse = httpx.post(srv.base + "/token", data={"grant_type": "refresh_token", "refresh_token": refresh, "client_id": client_id})
+    assert reuse.status_code == 400  # refresh tokens rotate
+    ais = phone.rpc("list_ais")["data"]["ais"]
+    mine = [a for a in ais if a["name"] == "My Claude"]
+    assert mine
+    assert phone.rpc("revoke_ai", {"id": mine[0]["id"]})["data"]["revoked"] is True
+    assert mcp(srv, tok2["access_token"], "ping").status_code == 401
+    r = httpx.post(srv.base + "/token", data={"grant_type": "refresh_token", "refresh_token": tok2["refresh_token"], "client_id": client_id})
+    assert r.status_code == 400
+    phone.close()
+
+
+def test_oauth_phone_deny(srv):
+    phone = FakePhone(srv, pair(srv), approve_ai=False)
+    _, _, status = oauth_signin(srv, phone)
+    assert status["state"] == "denied" and "error=access_denied" in status["redirect"]
+    phone.close()
+
+
+def test_oauth_wrong_code_limits(srv):
+    phone = FakePhone(srv, pair(srv))
+    redirect = "https://claude.ai/api/mcp/auth_callback"
+    client_id = httpx.post(srv.base + "/register", json={"client_name": "X", "redirect_uris": [redirect]}).json()["client_id"]
+    _, ch = pkce()
+    r = httpx.get(srv.base + "/authorize", params={"response_type": "code", "client_id": client_id, "redirect_uri": redirect,
+                                                   "code_challenge": ch, "code_challenge_method": "S256"})
+    req = re.search(r"name=req value='([^']+)'", r.text).group(1)
+    real = phone.rpc("new_ai_code")["data"]["code"]
+    wrong = "123456" if real != "123456" else "654321"
+    for _ in range(4):
+        assert "wrong or expired" in httpx.post(srv.base + "/authorize", data={"req": req, "code": wrong}).text
+    assert "Too many wrong codes" in httpx.post(srv.base + "/authorize", data={"req": req, "code": wrong}).text
+    phone.close()
+
+
+def test_authorize_rejects_bad_redirect_and_no_pkce(srv):
+    good = "https://claude.ai/cb"
+    assert httpx.post(srv.base + "/register", json={"redirect_uris": ["http://evil.example/cb"]}).status_code == 400
+    assert httpx.post(srv.base + "/register", json={"redirect_uris": ["javascript:alert(1)"]}).status_code == 400
+    cid = httpx.post(srv.base + "/register", json={"redirect_uris": [good, "http://localhost:3333/cb"]}).json()["client_id"]
+    r = httpx.get(srv.base + "/authorize", params={"response_type": "code", "client_id": cid, "redirect_uri": "https://other.example/cb",
+                                                   "code_challenge": "abc", "code_challenge_method": "S256"})
+    assert "Wrong return address" in r.text
+    r = httpx.get(srv.base + "/authorize", params={"response_type": "code", "client_id": cid, "redirect_uri": good, "state": "s"})
+    assert r.status_code == 302 and "error=invalid_request" in r.headers["location"]
+
+
+def test_cimd_client(srv):
+    s = Server(fetcher=None)
+    s.stop()
+
+    async def fetcher(url):
+        return {"client_id": url, "client_name": "Claude", "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"]}
+    s2 = Server(fetcher=fetcher)
+    try:
+        _, ch = pkce()
+        r = httpx.get(s2.base + "/authorize", params={"response_type": "code", "client_id": "https://claude.ai/oauth/mcp-oauth-client-metadata",
+                                                      "redirect_uri": "https://claude.ai/api/mcp/auth_callback",
+                                                      "code_challenge": ch, "code_challenge_method": "S256"})
+        assert "Connect Claude" in r.text
+    finally:
+        s2.stop()
+
+
+def test_cimd_mismatch_rejected():
+    async def fetcher(url):
+        return {"client_id": "https://evil.example/x", "redirect_uris": ["https://evil.example/cb"]}
+    s = Server(fetcher=fetcher)
+    try:
+        r = httpx.get(s.base + "/authorize", params={"response_type": "code", "client_id": "https://claude.ai/meta",
+                                                     "redirect_uri": "https://evil.example/cb", "code_challenge": "a",
+                                                     "code_challenge_method": "S256"})
+        assert "Unknown app" in r.text
+    finally:
+        s.stop()
+
+
+def test_rate_limit():
+    s = Server(rate_per_min=60)
+    try:
+        phone = FakePhone(s, pair(s))
+        key = key_for(phone)
+        results = [mcp(s, key, "tools/call", {"name": "tap", "arguments": {"element_id": "e1"}}, mid=i).json()["result"] for i in range(14)]
+        assert any(r["isError"] and "rate_limited" in r["content"][0]["text"] for r in results)
+        phone.close()
+    finally:
+        s.stop()
+
+
+def test_repair_kicks_old_phone_and_unpair(srv):
+    phone = FakePhone(srv, pair(srv))
+    key = key_for(phone)
+    token2 = pair(srv)
+    time.sleep(0.3)
+    res = mcp(srv, key, "tools/call", {"name": "tap", "arguments": {"element_id": "e1"}}).json()["result"]
+    assert res["content"][0]["text"].startswith("phone_offline")
+    with pytest.raises(Exception):
+        FakePhone(srv, phone.token)
+    phone2 = FakePhone(srv, token2)
+    assert phone2.rpc("unpair")["data"]["ok"]
+    assert srv.store.device() is None
+
+
+def test_rate_limited_registration(srv):
+    codes = [httpx.post(srv.base + "/register", json={"redirect_uris": ["https://a.example/cb"]}).status_code for _ in range(8)]
+    assert 429 in codes
