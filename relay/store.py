@@ -129,6 +129,14 @@ class Store:
     def count_clients(self):
         return self.one("SELECT COUNT(*) AS n FROM clients")["n"]
 
+    def list_clients(self, kind=None):
+        rows = self.q("SELECT client_id FROM clients" + (" WHERE kind=?" if kind else ""), (kind,) if kind else ())
+        return [self.client(r["client_id"]) for r in rows]
+
+    def remove_client(self, client_id, kind):
+        with self.lock:
+            return self.db.execute("DELETE FROM clients WHERE client_id=? AND kind=?", (client_id, kind)).rowcount > 0
+
     # ---------- AIs ----------
     def new_ai(self, name, kind, client_id=None):
         ai_id = new_id("ai_")

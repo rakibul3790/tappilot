@@ -643,16 +643,22 @@ class MainActivity : Activity() {
             Triple(2, "Nudge", "Small bounce when a task starts"),
             Triple(3, "Live", "Light runs around the edge"),
             Triple(4, "Halo", "Ring around the camera"),
+            Triple(5, "Glow", "Soft glow that breathes"),
+            Triple(6, "Wave", "Sound wave while it works"),
+            Triple(7, "Shimmer", "Light sweeps across"),
         )
-        for (rowStart in listOf(0, 2)) {
+        for (rowStart in styles.indices step 2) {
             val r = Ui.row(this)
             for (k in 0..1) {
-                val (id, name, desc) = styles[rowStart + k]
-                r.addView(styleCard(id, name, desc), LinearLayout.LayoutParams(0, dp(146), 1f).apply {
+                val lp = LinearLayout.LayoutParams(0, dp(146), 1f).apply {
                     if (k == 0) marginEnd = dp(6) else marginStart = dp(6)
-                })
+                }
+                val item = styles.getOrNull(rowStart + k)
+                if (item == null) { r.addView(View(this), lp); continue }  // keeps the last card the same size
+                val (id, name, desc) = item
+                r.addView(styleCard(id, name, desc), lp)
             }
-            add(r, if (rowStart == 0) 6 else 12)
+            add(r, if (rowStart + 2 < styles.size) 6 else 12)
         }
 
         add(Ui.label(this, "AI permission"), 4)
@@ -951,6 +957,46 @@ class MainActivity : Activity() {
                         c.drawLine(r.left - 18 * d, cy, r.left - 6 * d, cy, paint)
                         c.drawLine(r.right + 6 * d, cy - 6 * d, r.right + 14 * d, cy - 6 * d, paint)
                         c.drawLine(r.right + 6 * d, cy, r.right + 18 * d, cy, paint)
+                    }
+                    if (style == 5) {
+                        paint.style = Paint.Style.FILL
+                        for (i in 3 downTo 1) {
+                            paint.color = (p.acc and 0x00FFFFFF) or ((22 * (4 - i)) shl 24)
+                            val g = i * 3f * d
+                            c.drawRoundRect(RectF(r.left - g, r.top - g, r.right + g, r.bottom + g), h / 2 + g, h / 2 + g, paint)
+                        }
+                        paint.color = black
+                        c.drawRoundRect(r, h / 2, h / 2, paint)
+                        paint.color = 0xFFD97757.toInt(); c.drawCircle(r.left + 15 * d, cy, 8 * d, paint)
+                        paint.color = 0xFF2A2A2E.toInt(); c.drawCircle(cx, cy, 5 * d, paint)
+                        paint.color = p.acc; c.drawCircle(r.right - 15 * d, cy, 4 * d, paint)
+                        paint.style = Paint.Style.STROKE
+                    }
+                    if (style == 6) {
+                        paint.strokeWidth = 1.6f * d
+                        paint.color = p.acc
+                        val wp = android.graphics.Path()
+                        val half = 26 * d
+                        var x = -half
+                        while (x <= half) {
+                            val fade = 1f - (kotlin.math.abs(x) / half).let { it * it }
+                            val yy = r.bottom - 5 * d - 2.4f * d * fade * kotlin.math.sin(x / (5 * d))
+                            if (x == -half) wp.moveTo(cx + x, yy) else wp.lineTo(cx + x, yy)
+                            x += 1.5f * d
+                        }
+                        c.drawPath(wp, paint)
+                    }
+                    if (style == 7) {
+                        paint.style = Paint.Style.FILL
+                        val bx = r.left + r.width() * 0.62f
+                        paint.shader = android.graphics.LinearGradient(bx - 22 * d, r.top, bx + 22 * d, r.bottom,
+                            intArrayOf(0x00FFFFFF, 0x55FFFFFF, 0x00FFFFFF), floatArrayOf(0f, 0.5f, 1f), android.graphics.Shader.TileMode.CLAMP)
+                        c.save()
+                        c.clipPath(android.graphics.Path().apply { addRoundRect(r, h / 2, h / 2, android.graphics.Path.Direction.CW) })
+                        c.drawRect(r, paint)
+                        c.restore()
+                        paint.shader = null
+                        paint.style = Paint.Style.STROKE
                     }
                     if (style == 3) {
                         paint.strokeWidth = 2.5f * d

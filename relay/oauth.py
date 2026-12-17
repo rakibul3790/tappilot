@@ -2,6 +2,8 @@
 
 Sign-in = the 6-digit code shown in the phone app + tapping Allow on the phone.
 Clients register with Dynamic Client Registration or a Client ID Metadata Document.
+Apps that do neither and arrive with a fixed client_id (for example Muse) must be added
+first by the owner with `cli.py add-client`; their redirect_uri must match exactly.
 """
 import asyncio
 import html
@@ -36,6 +38,43 @@ def redirect_ok(uri):
     if scheme == "http":
         return p.hostname in ("localhost", "127.0.0.1", "::1")
     return re.fullmatch(r"[a-z][a-z0-9+.-]*", scheme) is not None  # native app scheme
+
+
+STATIC_ID = re.compile(r"[A-Za-z0-9._~-]{1,128}")
+
+
+def static_client_ok(client_id, uris):
+    """Owner-added fixed client: plain id (not a URL, not one of ours) and https redirect URIs only."""
+    if not isinstance(client_id, str) or not STATIC_ID.fullmatch(client_id) or client_id.startswith("tpcl_"):
+        return False
+    if not isinstance(uris, list) or not uris or len(uris) > 10:
+        return False
+    for u in uris:
+        if not isinstance(u, str) or len(u) >= 500 or not redirect_ok(u):
+            return False
+        p = urlparse(u)
+        if p.scheme.lower() != "https" or p.username or p.password:
+            return False
+    return True
+
+
+def client_id_from_request(form, headers):
+    """client_id from the form, or from HTTP Basic auth (client_secret_basic style)."""
+    import base64
+    from urllib.parse import unquote
+
+    cid = str(form.get("client_id", "") or "")
+    auth = headers.get("authorization", "")
+    if auth[:6].lower() == "basic ":
+        try:
+            raw = base64.b64decode(auth[6:].strip(), validate=True).decode("utf-8")
+            basic_id = unquote(raw.split(":", 1)[0])
+        except (ValueError, UnicodeDecodeError):
+            return None
+        if cid and basic_id != cid:
+            return None
+        cid = basic_id
+    return cid
 
 
 def host_is_public(host):
@@ -113,7 +152,7 @@ def build_router(settings, store, hub, fetcher=None, client_ip=lambda r: "?"):
             "response_types_supported": ["code"],
             "grant_types_supported": ["authorization_code", "refresh_token"],
             "code_challenge_methods_supported": ["S256"],
-            "token_endpoint_auth_methods_supported": ["none"],
+            "token_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic"],
             "scopes_supported": ["phone"],
             "client_id_metadata_document_supported": settings.cimd,
         }
@@ -180,7 +219,7 @@ def build_router(settings, store, hub, fetcher=None, client_ip=lambda r: "?"):
         client = await find_client(p.get("client_id", ""))
         redirect_uri = p.get("redirect_uri", "")
         if client is None:
-            return _page("Sign-in error", "<h1>Unknown app</h1><p>This AI app is not registered. Try adding the connector again.</p>")
+            return _page("Sign-in error", "<h1>Unknown app</h1><p>This AI app is not registered. Try adding the connector again. If the app does not register itself, the owner has to add it on the server first.</p>")
         if redirect_uri not in client["redirect_uris"]:
             return _page("Sign-in error", "<h1>Wrong return address</h1><p>The app's return address does not match.</p>")
 
@@ -292,7 +331,9 @@ def build_router(settings, store, hub, fetcher=None, client_ip=lambda r: "?"):
     async def token(request: Request):
         form = await request.form()
         grant = form.get("grant_type")
-        client_id = str(form.get("client_id", ""))
+        client_id = client_id_from_request(form, request.headers)
+        if client_id is None:
+            return _oauth_error("invalid_client", "Client authentication is malformed.", 401)
         if grant == "authorization_code":
             row = store.take_auth_code(str(form.get("code", "")))
             if row is None:

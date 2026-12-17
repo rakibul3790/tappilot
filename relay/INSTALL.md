@@ -22,7 +22,11 @@ C="sudo -u tappilot env TAPPILOT_ENV_FILE=/opt/tappilot-relay/app/.env /opt/tapp
 $C phone-code     # new one-time setup code for the phone
 $C status         # paired phone and AIs
 $C revoke AI_ID   # remove an AI
+$C add-client CLIENT_ID REDIRECT_URI NAME   # AI app with a fixed client_id (no auto sign-up), e.g. Muse
+$C clients        # list fixed clients
+$C remove-client CLIENT_ID
 ```
+Fixed clients: the redirect URI must be https and is matched exactly. Sign-in still needs the 6-digit code from the phone and Allow on the phone, so a known client_id alone gets nobody in.
 Logs: `journalctl -u tappilot-relay -f`. Tests (optional): `/opt/tappilot-relay/venv/bin/pip install pytest && cd /opt/tappilot-relay/app && ../venv/bin/python -m pytest -q`.
 
 Undo: `systemctl disable --now tappilot-relay; rm /etc/systemd/system/tappilot-relay.service /etc/nginx/sites-enabled/tappilot-relay /etc/nginx/sites-available/tappilot-relay; nginx -t && systemctl reload nginx`. The backup tar has the earlier state.

@@ -3,12 +3,20 @@
   python cli.py phone-code     one-time setup code for pairing the phone (10 min)
   python cli.py status         paired phone and connected AIs
   python cli.py revoke AI_ID   remove an AI's access
+  python cli.py add-client CLIENT_ID REDIRECT_URI [NAME]
+                               allow an AI app that comes with a fixed client_id
+                               (no dynamic registration). REDIRECT_URI must be https
+                               and is matched exactly. Sign-in still needs the phone
+                               code and Allow on the phone.
+  python cli.py clients        list the fixed clients added with add-client
+  python cli.py remove-client CLIENT_ID
 """
 import datetime
 import os
 import sys
 
 from config import Settings, load_dotenv
+from oauth import static_client_ok
 from store import Store
 
 
@@ -32,6 +40,32 @@ def main(argv):
         return 0
     if cmd == "revoke" and len(argv) > 2:
         print("Removed." if store.revoke_ai(argv[2]) else "No such active AI.")
+        return 0
+    if cmd == "add-client" and len(argv) > 3:
+        client_id, uri = argv[2], argv[3]
+        name = " ".join(argv[4:]).strip() or "AI app"
+        if not static_client_ok(client_id, [uri]):
+            print("Not added: CLIENT_ID must be letters/digits/._~- and REDIRECT_URI a plain https address.")
+            return 1
+        old = store.client(client_id)
+        if old and old["kind"] != "static":
+            print("Not added: that client_id is already used by another app.")
+            return 1
+        uris = sorted(set((old["redirect_uris"] if old else []) + [uri]))
+        store.save_client(client_id, name, uris, "static")
+        print(f"Added {name} ({client_id}). Allowed return address(es):")
+        for u in uris:
+            print("  " + u)
+        return 0
+    if cmd == "clients":
+        rows = store.list_clients("static")
+        if not rows:
+            print("No fixed clients.")
+        for r in rows:
+            print(f"  {r['client_id']}  {r['name']}  {' '.join(r['redirect_uris'])}")
+        return 0
+    if cmd == "remove-client" and len(argv) > 2:
+        print("Removed." if store.remove_client(argv[2], "static") else "No such fixed client.")
         return 0
     print(__doc__)
     return 1

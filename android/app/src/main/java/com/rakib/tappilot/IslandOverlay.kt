@@ -4,7 +4,10 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.BlurMaskFilter
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Shader
 import android.graphics.DashPathEffect
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -32,7 +35,8 @@ import java.util.concurrent.TimeUnit
  * Black "Dynamic Island" built around the front camera hole (centred on it, sized from it).
  * It opens out of the camera (sideways first, then down) and closes back into it. Shows who is working, the current step and the next step.
  * Styles (Settings): 1 Classic, 2 Nudge (small bounce when a task starts), 3 Live (light runs around the edge),
- * 4 Halo (only a glowing ring around the camera until something happens).
+ * 4 Halo (only a glowing ring around the camera until something happens), 5 Glow (soft coloured glow that breathes while working),
+ * 6 Wave (a small sound-wave line inside the pill), 7 Shimmer (a light sheen sweeps across the pill).
  * onCommand, onCommandEnd, onDone and passThrough may be called from any thread; the rest on the main thread.
  */
 object IslandOverlay {
@@ -321,6 +325,12 @@ object IslandOverlay {
         private val rect = RectF()
         private val path = Path()
         private val sweepMatrix = Matrix()
+        private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val wave = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
+        private val sheen = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val wavePath = Path()
+        private val clipPath = Path()
+        private var glowRadius = 0f
         private var stopRect = RectF()
 
         companion object {
@@ -434,7 +444,7 @@ object IslandOverlay {
         }
 
         fun nudge() {
-            if (style == 2) { nudgeStart = SystemClock.uptimeMillis(); invalidate() }
+            if (style == 2 || style == 7) { nudgeStart = SystemClock.uptimeMillis(); invalidate() }
         }
 
         fun stopAll() { sizeAnim?.cancel() }
@@ -444,6 +454,7 @@ object IslandOverlay {
             return sizeAnim?.isRunning == true ||
                 state == State.WORKING || state == State.APPROVAL ||
                 (style == 2 && t - nudgeStart < 600) ||
+                (style == 7 && t - nudgeStart < 1000) ||
                 style == 3 || (style == 4 && state == State.SMALL)
         }
 
@@ -500,8 +511,10 @@ object IslandOverlay {
                 return
             }
 
+            if (style == 5 && state != State.HIDDEN) drawGlow(c, rect, radius, t)
+
             // soft shadow under big states
-            if (curH > h0() + px(10f)) {
+            if (style != 5 && curH > h0() + px(10f)) {
                 shadow.alpha = 70
                 c.drawRoundRect(RectF(rect.left + px(4f), rect.top + px(6f), rect.right - px(4f), rect.bottom + px(6f)), radius, radius, shadow)
             }
@@ -526,6 +539,9 @@ object IslandOverlay {
                 stroke.shader = null
             }
 
+            if (style == 6 && state != State.HIDDEN) drawWave(c, rect, cx, t)
+            if (style == 7 && state != State.HIDDEN) drawSheen(c, rect, radius, t)
+
             // The real camera shows through the black pill, so nothing is drawn for it.
             val a = contentAlpha
             when (state) {
@@ -538,6 +554,65 @@ object IslandOverlay {
             }
             c.restore()
             if (animating()) postInvalidateOnAnimation()
+        }
+
+        private fun busy(): Boolean = state == State.WORKING || state == State.APPROVAL
+
+        /** Style 5: soft glow in the mode colour around the pill; it breathes while the AI works. */
+        private fun drawGlow(c: Canvas, r: RectF, radius: Float, t: Long) {
+            val breath = if (busy()) (sin((t - born) / 1100.0 * PI) * 0.5 + 0.5).toFloat() else 0.35f
+            val blur = px(7f) + px(5f) * breath
+            if (glowRadius != blur) { glow.maskFilter = BlurMaskFilter(blur, BlurMaskFilter.Blur.NORMAL); glowRadius = blur }
+            glow.color = modeColor()
+            glow.alpha = (70 + 110 * breath).toInt()
+            val g = px(1.5f) + px(2f) * breath
+            c.drawRoundRect(RectF(r.left - g, r.top - g, r.right + g, r.bottom + g), radius + g, radius + g, glow)
+        }
+
+        /** Style 6: a thin sound-wave line along the bottom of the pill; it moves while the AI works. */
+        private fun drawWave(c: Canvas, r: RectF, cx: Float, t: Long) {
+            val working = busy()
+            val small = curH <= h0() + 1f
+            val y = r.bottom - (if (small) px(3.6f) else px(6f))
+            val half = if (small) minOf(r.width() * 0.22f, px(34f)) else r.width() / 2f - px(26f)
+            if (half < px(8f)) return
+            val amp = if (working) px(2.4f) else px(1f)
+            val phase = if (working) (t - born) / 180f else 0f
+            wavePath.reset()
+            var x = -half
+            var first = true
+            while (x <= half) {
+                val fade = 1f - (abs(x) / half).let { it * it }
+                val yy = y - amp * fade * sin(x / px(5f) - phase)
+                if (first) { wavePath.moveTo(cx + x, yy); first = false } else wavePath.lineTo(cx + x, yy)
+                x += px(1.5f)
+            }
+            wave.color = modeColor()
+            wave.strokeWidth = px(1.4f)
+            wave.alpha = if (working) 230 else 120
+            c.drawPath(wavePath, wave)
+        }
+
+        /** Style 7: a light sheen sweeps across the pill when a task starts and while the AI works. */
+        private fun drawSheen(c: Canvas, r: RectF, radius: Float, t: Long) {
+            val sinceNudge = t - nudgeStart
+            val f = when {
+                sinceNudge in 0..999 -> sinceNudge / 1000f
+                busy() -> ((t - born) % 2600L) / 1600f
+                else -> return
+            }
+            if (f > 1f) return
+            val band = maxOf(r.height() * 1.4f, px(40f))
+            val x = r.left - band + (r.width() + band * 2) * f
+            sheen.shader = LinearGradient(x - band / 2, r.top, x + band / 2, r.bottom,
+                intArrayOf(0x00FFFFFF, 0x30FFFFFF, 0x00FFFFFF), floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP)
+            clipPath.reset()
+            clipPath.addRoundRect(r, radius, radius, Path.Direction.CW)
+            c.save()
+            c.clipPath(clipPath)
+            c.drawRect(r, sheen)
+            c.restore()
+            sheen.shader = null
         }
 
         /** One line: dot and name on the left of the camera, icon on the right. */

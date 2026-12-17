@@ -7,8 +7,8 @@ plugins {
 val appName = "TapPilot"
 val appId = "com.rakib.tappilot"
 val defaultRelay = "https://relay.example.com"
-val appVersion = "1.0.4"
-val appVersionCode = 5
+val appVersion = "1.0.5"
+val appVersionCode = 6
 // ======================================================
 
 // Fixed signing key (made and kept by the GitHub build, never in the repo as plain file).

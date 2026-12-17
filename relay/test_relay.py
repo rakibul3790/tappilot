@@ -460,3 +460,78 @@ def test_action_tools_accept_next_step():
     schema = TOOL_BY_NAME["tap"]["inputSchema"]
     assert _check_args(schema, {"element_id": "e1", "next_step": "Type the title"}) is None
     assert _check_args(schema, {"element_id": "e1", "next_step": 3}) is not None
+
+
+MUSE_ID = "125063"
+MUSE_CB = "https://agent.meta.ai/api/hatch/oauth/callback"
+
+
+def test_fixed_client_needs_owner_add_and_exact_redirect(srv, tmp_path, monkeypatch):
+    import cli
+    from oauth import static_client_ok
+    _, ch = pkce()
+    q = {"response_type": "code", "client_id": MUSE_ID, "redirect_uri": MUSE_CB,
+         "code_challenge": ch, "code_challenge_method": "S256", "state": "s1"}
+    assert "Unknown app" in httpx.get(srv.base + "/authorize", params=q).text
+    # owner adds it with the CLI (same database file)
+    monkeypatch.setenv("TAPPILOT_DATA_DIR", srv.settings.data_dir)
+    monkeypatch.setenv("TAPPILOT_ENV_FILE", str(tmp_path / "none.env"))
+    assert cli.main(["cli.py", "add-client", MUSE_ID, MUSE_CB, "Muse"]) == 0
+    assert srv.store.client(MUSE_ID)["kind"] == "static"
+    r = httpx.get(srv.base + "/authorize", params=q)
+    assert r.status_code == 200 and "Connect Muse" in r.text
+    for bad in ("https://agent.meta.ai/api/hatch/oauth/callback/x", "https://agent.meta.ai.evil.com/api/hatch/oauth/callback",
+                "https://evil.example/cb", MUSE_CB + "?x=1", "http://agent.meta.ai/api/hatch/oauth/callback"):
+        assert "Wrong return address" in httpx.get(srv.base + "/authorize", params={**q, "redirect_uri": bad}).text
+    assert httpx.get(srv.base + "/authorize", params={**q, "code_challenge_method": ""}).status_code == 302
+    # bad input to add-client
+    assert not static_client_ok("https://x.example/c", [MUSE_CB])
+    assert not static_client_ok("tpcl_abc", [MUSE_CB])
+    assert not static_client_ok("bad id", [MUSE_CB])
+    assert not static_client_ok(MUSE_ID, ["http://agent.meta.ai/cb"])
+    assert not static_client_ok(MUSE_ID, ["myapp://cb"])
+    assert not static_client_ok(MUSE_ID, ["https://u:p@agent.meta.ai/cb"])
+    assert cli.main(["cli.py", "add-client", "bad id", MUSE_CB]) == 1
+    # a dynamic client's id can't be taken over
+    dyn = httpx.post(srv.base + "/register", json={"redirect_uris": ["https://claude.ai/cb"]}).json()["client_id"]
+    assert cli.main(["cli.py", "add-client", dyn, MUSE_CB]) == 1
+    assert cli.main(["cli.py", "remove-client", MUSE_ID]) == 0
+    assert "Unknown app" in httpx.get(srv.base + "/authorize", params=q).text
+
+
+def test_fixed_client_full_signin_with_basic_auth(srv, tmp_path, monkeypatch):
+    import cli
+    monkeypatch.setenv("TAPPILOT_DATA_DIR", srv.settings.data_dir)
+    monkeypatch.setenv("TAPPILOT_ENV_FILE", str(tmp_path / "none.env"))
+    assert cli.main(["cli.py", "add-client", MUSE_ID, MUSE_CB, "Muse"]) == 0
+    phone = FakePhone(srv, pair(srv))
+    verifier, challenge = pkce()
+    r = httpx.get(srv.base + "/authorize", params={
+        "response_type": "code", "client_id": MUSE_ID, "redirect_uri": MUSE_CB, "state": "m1",
+        "code_challenge": challenge, "code_challenge_method": "S256"})
+    req = re.search(r"name=req value='([^']+)'", r.text).group(1)
+    code = phone.rpc("new_ai_code")["data"]["code"]
+    assert "Check your phone" in httpx.post(srv.base + "/authorize", data={"req": req, "code": code}).text
+    status = {}
+    for _ in range(100):
+        status = httpx.get(srv.base + "/authorize/status", params={"req": req}).json()
+        if "redirect" in status:
+            break
+        time.sleep(0.05)
+    assert status["state"] == "approved" and status["redirect"].startswith(MUSE_CB + "?")
+    auth_code = parse_qs(urlparse(status["redirect"]).query)["code"][0]
+    basic = "Basic " + base64.b64encode((MUSE_ID + ":anything").encode()).decode()
+    # mismatched ids between header and form are refused
+    bad = httpx.post(srv.base + "/token", headers={"Authorization": basic},
+                     data={"grant_type": "authorization_code", "code": auth_code, "client_id": "999",
+                           "redirect_uri": MUSE_CB, "code_verifier": verifier})
+    assert bad.status_code == 401
+    tok = httpx.post(srv.base + "/token", headers={"Authorization": basic},
+                     data={"grant_type": "authorization_code", "code": auth_code,
+                           "redirect_uri": MUSE_CB, "code_verifier": verifier})
+    assert tok.status_code == 200, tok.text
+    assert mcp(srv, tok.json()["access_token"], "ping").json()["result"] == {}
+    ref = httpx.post(srv.base + "/token", data={"grant_type": "refresh_token", "client_id": MUSE_ID,
+                                                "refresh_token": tok.json()["refresh_token"]})
+    assert ref.status_code == 200
+    phone.close()

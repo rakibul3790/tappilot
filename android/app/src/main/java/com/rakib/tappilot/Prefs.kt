@@ -27,10 +27,12 @@ object Prefs {
         get() = sp.getString("theme", "system") ?: "system"
         set(v) = sp.edit().putString("theme", v).apply()
 
-    /** Dynamic Island style 1..4 (1 = Classic, the default). */
+    /** Dynamic Island style 1..7 (1 = Classic, the default). */
     var islandStyle: Int
-        get() = sp.getInt("island_style", 1).coerceIn(1, 4)
-        set(v) = sp.edit().putInt("island_style", v.coerceIn(1, 4)).apply()
+        get() = sp.getInt("island_style", 1).coerceIn(1, ISLAND_STYLES)
+        set(v) = sp.edit().putInt("island_style", v.coerceIn(1, ISLAND_STYLES)).apply()
+
+    const val ISLAND_STYLES = 7
 
     var vibrate: Boolean
         get() = sp.getBoolean("vibrate", true)
