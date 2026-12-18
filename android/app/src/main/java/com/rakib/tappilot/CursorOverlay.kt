@@ -161,7 +161,7 @@ object CursorOverlay {
             latch.countDown()
         }
         latch.await(1, TimeUnit.SECONDS)
-        if (ms > 0) Thread.sleep(ms + 40)
+        if (ms > 0) Thread.sleep(ms + if (Prefs.cursorSpeed == "smooth") 40 else 10)
     }
 
     /** Ripple where the tap lands (a filling ring for a long press). Off with Settings > Touch effects. */
@@ -280,7 +280,12 @@ object CursorOverlay {
             val side = if (dx >= 0) -1f else 1f
             val cx = (fx + tx) / 2f + (-dy / dist) * bend * side
             val cy = (fy + ty) / 2f + (dx / dist) * bend * side
-            val ms = (380 + dist / d * 0.7f).toLong().coerceIn(380, 950)
+            val ms = when (Prefs.cursorSpeed) {
+                "smooth" -> (380 + dist / d * 0.7f).toLong().coerceIn(380, 950)
+                "instant" -> 0L
+                else -> (120 + dist / d * 0.25f).toLong().coerceIn(120, 350)
+            }
+            if (ms <= 0L) { x = tx; y = ty; trail.clear(); invalidate(); return 0 }
             moving = true
             anim = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = ms

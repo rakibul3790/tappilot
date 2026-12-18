@@ -9,8 +9,9 @@ import java.util.concurrent.CopyOnWriteArrayList
 /**
  * Small list of AI tasks kept on this phone only (files/tasks.json): who, a short title,
  * start, end, number of steps and how it ended. Feeds the Home numbers and the widget.
- * No screen content and no typed text is kept. Last 30 days, at most 500 tasks.
- * (Step pictures and replay come later with the full history.)
+ * No typed text is kept. Each step keeps what the AI did, where it touched, and (if the user
+ * allows) a small picture of the screen after the step, in files/history (never uploaded, never
+ * readable by any AI tool, excluded from backup). Kept 1/7/30 days (Settings), max 500 tasks, 300 MB.
  */
 object TaskHistory {
     class Task(
@@ -21,14 +22,33 @@ object TaskHistory {
         var steps: Int,
         var how: String,
     ) {
+        val stepList = ArrayList<Step>()
         val running get() = end == 0L
         fun durationMs(now: Long = System.currentTimeMillis()) = ((if (end == 0L) now else end) - start).coerceAtLeast(0)
         fun toJson(): JSONObject = JSONObject().put("start", start).put("ai", ai).put("title", title)
             .put("end", end).put("steps", steps).put("how", how)
+            .put("s", JSONArray().apply { stepList.forEach { put(it.toJson()) } })
     }
 
+    /** One step. [img]: "" no picture, "hidden" (blocked app, password field or protected screen), "y" saved. */
+    class Step(
+        val idx: Int, val at: Long, val tool: String, val text: String,
+        val x: Int, val y: Int, val ok: Boolean, val tookMs: Long, var img: String,
+        val fixed: String = "",
+    ) {
+        fun toJson(): JSONObject = JSONObject().put("i", idx).put("at", at).put("tool", tool).put("text", text)
+            .put("x", x).put("y", y).put("ok", ok).put("ms", tookMs).put("img", img).put("fix", fixed)
+        companion object {
+            fun from(o: JSONObject) = Step(o.optInt("i"), o.optLong("at"), o.optString("tool"), o.optString("text"),
+                o.optInt("x", -1), o.optInt("y", -1), o.optBoolean("ok", true), o.optLong("ms"), o.optString("img"), o.optString("fix"))
+        }
+    }
+
+    private fun dir() = File(App.instance.filesDir, "history")
+    fun imageFile(t: Task, s: Step) = File(File(dir(), t.start.toString()), "${s.idx}.webp")
+
     private const val FILE = "tasks.json"
-    private const val KEEP_DAYS = 30
+    private const val MAX_BYTES = 300L * 1024 * 1024
     private const val MAX = 500
     private val lock = Any()
     private var tasks: MutableList<Task>? = null
@@ -53,6 +73,7 @@ object TaskHistory {
                         o.optLong("end"), o.optInt("steps"), o.optString("how"))
                     // A task the app never saw end (app was closed): count it as ended where we lost it.
                     if (t.end == 0L) { t.end = t.start; t.how = "lost" }
+                    o.optJSONArray("s")?.let { a -> for (j in 0 until a.length()) a.optJSONObject(j)?.let { t.stepList.add(Step.from(it)) } }
                     out.add(t)
                 }
             }
@@ -62,10 +83,11 @@ object TaskHistory {
     }
 
     private fun save() {
-        val cut = System.currentTimeMillis() - KEEP_DAYS * 86_400_000L
+        val cut = System.currentTimeMillis() - Prefs.keepDays * 86_400_000L
         val l = list()
         l.removeAll { it.start < cut }
         while (l.size > MAX) l.removeAt(0)
+        pruneImages(l)
         val arr = JSONArray()
         l.forEach { arr.put(it.toJson()) }
         try {
@@ -74,6 +96,62 @@ object TaskHistory {
             tmp.renameTo(file())
         } catch (e: Exception) { }
     }
+
+    /** Delete picture folders of tasks that are gone, then the oldest until under 300 MB. */
+    private fun pruneImages(l: MutableList<Task>) {
+        try {
+            val keep = l.map { it.start.toString() }.toSet()
+            val folders = dir().listFiles()?.filter { it.isDirectory } ?: return
+            folders.filter { it.name !in keep }.forEach { it.deleteRecursively() }
+            var total = folders.filter { it.exists() }.sumOf { f -> f.listFiles()?.sumOf { it.length() } ?: 0L }
+            if (total <= MAX_BYTES) return
+            for (f in folders.filter { it.exists() }.sortedBy { it.name.toLongOrNull() ?: 0L }) {
+                if (total <= MAX_BYTES) break
+                if (f.name == current?.start?.toString()) continue
+                total -= f.listFiles()?.sumOf { it.length() } ?: 0L
+                f.deleteRecursively()
+                l.firstOrNull { it.start.toString() == f.name }?.stepList?.forEach { if (it.img == "y") it.img = "" }
+            }
+        } catch (e: Exception) { }
+    }
+
+    /** Record what a step did (after it ran). Returns the step, so a picture can be added. */
+    fun addStep(tool: String, text: String, x: Int, y: Int, ok: Boolean, tookMs: Long, fixed: String = ""): Pair<Task, Step>? {
+        val out = synchronized(lock) {
+            val t = current ?: return null
+            if (!t.running) return null
+            val st = Step(t.stepList.size, System.currentTimeMillis(), tool, text.replace(Regex("\\s+"), " ").trim().take(90),
+                x, y, ok, tookMs, "", fixed)
+            t.stepList.add(st)
+            t to st
+        }
+        changed()
+        return out
+    }
+
+    /** Picture for a step was saved (or marked hidden). */
+    fun imageDone(s: Step, img: String) {
+        synchronized(lock) { s.img = img }
+        changed()
+    }
+
+    /** Apply the Keep history setting now. */
+    fun prune() {
+        synchronized(lock) { save() }
+        changed()
+    }
+
+    fun clearImages() {
+        synchronized(lock) {
+            try { dir().deleteRecursively() } catch (e: Exception) { }
+            list().forEach { t -> t.stepList.forEach { it.img = "" } }
+            save()
+        }
+        changed()
+    }
+
+    /** Space used by step pictures, in bytes. */
+    fun imageBytes(): Long = try { dir().walkTopDown().filter { it.isFile }.sumOf { it.length() } } catch (e: Exception) { 0L }
 
     private fun changed() {
         for (l in listeners) try { l() } catch (e: Exception) { }
@@ -121,6 +199,7 @@ object TaskHistory {
             val run = current?.takeIf { it.running }
             list().clear()
             run?.let { list().add(it) }
+            try { dir().listFiles()?.filter { it.name != run?.start?.toString() }?.forEach { it.deleteRecursively() } } catch (e: Exception) { }
             save()
         }
         changed()

@@ -56,6 +56,7 @@ object AiSession {
         EdgeGlow.update()      // before the button, so the glow window sits under it
         BubbleOverlay.update()
         ActivityPill.update()
+        Waker.update()
         RelayService.stateChanged()
         for (l in listeners) l()
     }

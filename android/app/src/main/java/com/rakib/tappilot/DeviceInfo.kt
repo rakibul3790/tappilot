@@ -12,6 +12,9 @@ import org.json.JSONObject
 object DeviceInfo {
     fun isLocked(ctx: Context): Boolean = ctx.getSystemService(KeyguardManager::class.java)!!.isKeyguardLocked
 
+    /** PIN, pattern, password or fingerprint lock (only the user can pass it). */
+    fun secureLock(ctx: Context): Boolean = ctx.getSystemService(KeyguardManager::class.java)!!.isDeviceSecure
+
     fun screenOn(ctx: Context): Boolean = ctx.getSystemService(PowerManager::class.java)!!.isInteractive
 
     fun battery(ctx: Context): Int =
@@ -46,6 +49,9 @@ object DeviceInfo {
             .put("control_state", AiSession.state.wire)
             .put("locked", isLocked(ctx))
             .put("screen_on", screenOn(ctx))
+            .put("secure_lock", secureLock(ctx))
+            .put("can_wake", Prefs.allowWake)
+            .put("link", RelayService.linkState)
             .put("battery", battery(ctx))
             .put("charging", charging(ctx))
             .put("accessibility", health.usable)

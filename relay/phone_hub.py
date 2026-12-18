@@ -35,6 +35,7 @@ class PhoneHub:
         self.ws = None
         self.conn = 0
         self.connected_at = None
+        self.dropped_at = None
         self.state = {}
         self.pending = {}
         self.approvals = {}
@@ -67,6 +68,7 @@ class PhoneHub:
             return
         self.ws = None
         self.connected_at = None
+        self.dropped_at = time.time()
         self.state = {}
         self._fail_conn(conn, "phone_offline", "The phone disconnected before answering.")
         for req_id, fut in list(self.approvals.items()):
@@ -135,7 +137,20 @@ class PhoneHub:
             await self._send({"type": "pong", "t": msg.get("t")})
 
     # ---------- commands to the phone ----------
+    async def _wait_reconnect(self):
+        # A phone that dropped a moment ago (network switch, screen off) usually comes
+        # back within seconds. Wait a little instead of failing at once.
+        wait = float(getattr(self.settings, "reconnect_wait", 0) or 0)
+        if self.ws is not None or wait <= 0 or self.dropped_at is None:
+            return
+        if time.time() - self.dropped_at > 120:
+            return
+        end = time.time() + wait
+        while self.ws is None and time.time() < end:
+            await asyncio.sleep(0.1)
+
     async def command(self, tool, args, ai, timeout):
+        await self._wait_reconnect()
         if self.ws is None:
             raise PhoneError("phone_offline", "The phone is offline. Ask the user to open the app and check the internet.")
         loop = asyncio.get_running_loop()

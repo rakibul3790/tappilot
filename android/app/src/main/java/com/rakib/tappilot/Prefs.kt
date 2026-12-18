@@ -74,6 +74,43 @@ object Prefs {
         set(v) = sp.edit().putInt("glow_color", v).apply()
 
     /** AI look set: "glass" (default), "minimal", "neon", "pastel". */
+    /** Cursor glide: "smooth" (old, slower), "fast" (default), "instant" (no glide). */
+    var cursorSpeed: String
+        get() = (sp.getString("cursor_speed", "fast") ?: "fast").let { if (it in CURSOR_SPEEDS) it else "fast" }
+        set(v) = sp.edit().putString("cursor_speed", if (v in CURSOR_SPEEDS) v else "fast").apply()
+    val CURSOR_SPEEDS = listOf("smooth", "fast", "instant")
+
+    /** Point 8: retry a tap that changed nothing and close harmless popups ("Not now"). */
+    var autoFix: Boolean
+        get() = sp.getBoolean("auto_fix", true)
+        set(v) = sp.edit().putBoolean("auto_fix", v).apply()
+
+    /** Point 7: the AI may wake the screen (default off). A secure lock is never passed; only the user unlocks. */
+    var allowWake: Boolean
+        get() = sp.getBoolean("allow_wake", false)
+        set(v) = sp.edit().putBoolean("allow_wake", v).apply()
+
+    /** Point 7: when waking, dismiss a swipe-only lock (no PIN). */
+    var dismissSwipeLock: Boolean
+        get() = sp.getBoolean("dismiss_swipe", true)
+        set(v) = sp.edit().putBoolean("dismiss_swipe", v).apply()
+
+    /** Point 9: small picture after each AI step, kept on this phone only. */
+    var stepImages: Boolean
+        get() = sp.getBoolean("step_images", true)
+        set(v) = sp.edit().putBoolean("step_images", v).apply()
+
+    /** Point 9: keep task history 1, 7 or 30 days. */
+    var keepDays: Int
+        get() = sp.getInt("keep_days", 7).let { if (it in KEEP_CHOICES) it else 7 }
+        set(v) = sp.edit().putInt("keep_days", if (v in KEEP_CHOICES) v else 7).apply()
+    val KEEP_CHOICES = listOf(1, 7, 30)
+
+    /** Point 10: slower link check when nobody is using the AI. */
+    var batterySaver: Boolean
+        get() = sp.getBoolean("battery_saver", true)
+        set(v) = sp.edit().putBoolean("battery_saver", v).apply()
+
     var themePack: String
         get() = sp.getString("theme_pack", "glass") ?: "glass"
         set(v) = sp.edit().putString("theme_pack", v).apply()

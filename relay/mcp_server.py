@@ -35,11 +35,15 @@ TOOLS = [
     {"name": "screenshot", "tier": "view",
      "description": "Picture of the current screen (resized JPEG). Secure screens such as banking apps show black.",
      "inputSchema": _view({"max_size": {"type": "integer", "minimum": 320, "maximum": 1600,
-                                        "description": "Longest side in pixels (default 1024)."}}),
+                                        "description": "Longest side in pixels (default 1080)."}}),
      "annotations": {"readOnlyHint": True}},
     {"name": "get_screen", "tier": "view",
-     "description": "Text and elements on screen from the accessibility tree, each with an id, text, type, bounds and flags. Use these ids for tap/type. Password fields are hidden.",
-     "inputSchema": _view({"include_all": {"type": "boolean", "description": "Include elements without text (default false)."}}),
+     "description": "Elements on screen from the accessibility tree. Use their ids for tap/type. Password fields are hidden. "
+                    "mode=\"compact\" (default, small and fast): each element has id, t (text), b (bounds [l,t,r,b]) and "
+                    "flags c (clickable), e (editable), s (scrollable), k (checked). mode=\"full\": every field.",
+     "inputSchema": _view({"mode": {"type": "string", "enum": ["compact", "full"],
+                                    "description": "compact (default) or full."},
+                           "include_all": {"type": "boolean", "description": "Include elements without text (default false)."}}),
      "annotations": {"readOnlyHint": True}},
     {"name": "list_apps", "tier": "view",
      "description": "Installed apps that can be opened (name and package).",
@@ -90,6 +94,40 @@ TOOLS = [
                                        "description": "One short plain line of what was done, shown on the phone."},
                            "intent": _INTENT})},
 ]
+
+# Tools that may run inside run_steps (each step keeps its own checks and Important popup on the phone).
+STEP_TOOLS = ("tap", "tap_text", "long_press", "swipe", "scroll", "type_text", "press_key", "open_app", "wait_for_text")
+MAX_STEPS = 10
+
+TOOLS += [
+    {"name": "run_steps", "tier": "normal",
+     "description": "Run up to 10 actions in one call, in order, to save time (for example tap a box, type, press enter). "
+                    "Allowed tools: " + ", ".join(STEP_TOOLS) + ". Each step is {tool, args} with the same args as that tool. "
+                    "Every step still gets the phone's normal checks; a step with important=true waits for the user's approval. "
+                    "Stops at the first failed step (stop_on_error, default true). Max 30 seconds in total. "
+                    "Returns done, results per step, and stopped_at/reason if it stopped early. Read the screen again afterwards.",
+     "inputSchema": _view({"steps": {"type": "array", "minItems": 1, "maxItems": MAX_STEPS,
+                                     "items": {"type": "object", "properties": {"tool": {"type": "string", "enum": list(STEP_TOOLS)},
+                                                                                "args": {"type": "object"}},
+                                               "required": ["tool"], "additionalProperties": False}},
+                           "stop_on_error": {"type": "boolean"},
+                           "intent": _INTENT}, ["steps"])},
+    {"name": "wake_phone", "tier": "normal",
+     "description": "Turn the screen on when it is off or locked. A swipe-only lock may be dismissed. With a PIN, pattern, "
+                    "password or fingerprint lock, the phone asks the user to unlock and you wait up to wait_unlock_s seconds; "
+                    "you never unlock it yourself. Returns screen_on, locked, secure_lock, unlocked_by_user. "
+                    "Fails with not_allowed if the user has not turned this on in the app.",
+     "inputSchema": _view({"wait_unlock_s": {"type": "integer", "minimum": 0, "maximum": 60,
+                                             "description": "How long to wait for the user to unlock (default 30)."},
+                           "intent": _INTENT})},
+    {"name": "lock_phone", "tier": "normal",
+     "description": "Lock the phone (screen off). Use only when the user asks.",
+     "inputSchema": _action({})},
+    {"name": "keep_screen_on", "tier": "normal",
+     "description": "Keep the screen from turning off during a long task (on=true), or let it sleep again (on=false). "
+                    "It also stops when the task finishes, is paused or the user takes control.",
+     "inputSchema": _action({"on": {"type": "boolean"}}, ["on"])},
+]
 TOOL_BY_NAME = {t["name"]: t for t in TOOLS}
 
 INSTRUCTIONS = (
@@ -103,7 +141,11 @@ INSTRUCTIONS = (
     "The user can pause you or take control from a round button on the phone. If a step returns paused_by_user or "
     "user_has_control, wait a little and check device_status; go on when control_state is \"ai\". "
     "screen_changed_by_user means the user handed the phone back: read the screen again and go on from what you see. "
-    "When the whole task is done, call finish_task."
+    "When the whole task is done, call finish_task. "
+    "To go faster: use get_screen (compact by default) and group simple actions with run_steps. "
+    "Action results include changed (did the screen react) and sometimes recovered (the phone retried a tap or closed a "
+    "harmless popup itself). blocked_by_dialog means a permission or install dialog is on top: only the user answers it. "
+    "If the phone is locked and device_status shows can_wake=true, call wake_phone and wait for the user to unlock."
 )
 
 
@@ -128,6 +170,7 @@ class McpHandler:
         self.hub = hub
         self.store = store
         self.limiter = limiter
+        self._touched = {}  # ai id -> monotonic time of the last last_used write
 
     async def handle(self, msg, ai):
         """One JSON-RPC message -> response dict, or None for notifications/responses."""
@@ -168,10 +211,17 @@ class McpHandler:
             return _err("bad_arguments", bad)
         if not self.limiter.allow(ai["id"]):
             return _err("rate_limited", "Too many commands. Wait a few seconds and try again.")
-        self.store.touch_ai(ai["id"])
+        now = time.monotonic()
+        if now - self._touched.get(ai["id"], -1e9) >= 60:  # write last_used at most once a minute per AI
+            self._touched[ai["id"]] = now
+            self.store.touch_ai(ai["id"])
         timeout = self.settings.cmd_timeout
         if name == "wait_for_text":
             timeout = min(int(args.get("timeout_s") or 10), 30) + 5
+        elif name == "run_steps":
+            timeout = 45
+        elif name == "wake_phone":
+            timeout = int(args.get("wait_unlock_s", 30)) + 10
         if name == "device_status" and not self.hub.online:
             return _text_result({"online": False, "message": "The phone is offline."})
         started = time.monotonic()
@@ -207,7 +257,7 @@ def _err(code, message):
     return {"content": [{"type": "text", "text": f"{code}: {message}"}], "isError": True}
 
 
-_TYPES = {"string": str, "integer": int, "boolean": bool, "object": dict}
+_TYPES = {"string": str, "integer": int, "boolean": bool, "object": dict, "array": list}
 
 
 def _check_args(schema, args):
@@ -230,4 +280,31 @@ def _check_args(schema, args):
             return f"{key} out of range"
         if want is str and "maxLength" in spec and len(value) > spec["maxLength"]:
             return f"{key} too long"
+        if want is list:
+            if "minItems" in spec and len(value) < spec["minItems"]:
+                return f"{key} needs at least {spec['minItems']} item(s)"
+            if "maxItems" in spec and len(value) > spec["maxItems"]:
+                return f"{key} has more than {spec['maxItems']} items"
+    if "steps" in args and isinstance(args["steps"], list) and "steps" in props:
+        return _check_steps(args["steps"])
+    return None
+
+
+def _check_steps(steps):
+    """Each run_steps step must be an allowed tool with valid args for that tool."""
+    for i, st in enumerate(steps):
+        if not isinstance(st, dict):
+            return f"step {i} must be an object"
+        extra = set(st) - {"tool", "args"}
+        if extra:
+            return f"step {i}: unknown key {sorted(extra)[0]}"
+        name = st.get("tool")
+        if name not in STEP_TOOLS:
+            return f"step {i}: {name!r} can't be used in run_steps"
+        sargs = st.get("args", {})
+        if not isinstance(sargs, dict):
+            return f"step {i}: args must be an object"
+        bad = _check_args(TOOL_BY_NAME[name]["inputSchema"], sargs)
+        if bad:
+            return f"step {i} ({name}): {bad}"
     return None

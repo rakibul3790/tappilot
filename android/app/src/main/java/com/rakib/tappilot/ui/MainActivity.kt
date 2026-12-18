@@ -53,6 +53,7 @@ import com.rakib.tappilot.SecureStore
 import com.rakib.tappilot.TaskHistory
 import com.rakib.tappilot.Theme
 import com.rakib.tappilot.ActivityPill
+import com.rakib.tappilot.DeviceInfo
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -358,7 +359,7 @@ class MainActivity : Activity() {
             else -> "Ended" to pal.t3
         }
         r.addView(Ui.text(this, word, 12f, color, bold = true).apply { gravity = Gravity.END; setPadding(dp(8), 0, 0, 0) })
-        r.setOnClickListener { taskDetails(t) }
+        r.setOnClickListener { StepViewer.show(this, t, pal) }
         return r
     }
 
@@ -374,7 +375,7 @@ class MainActivity : Activity() {
             else -> "Ended"
         }
         val msg = "AI: ${t.ai}\nStarted: ${fmt.format(Date(t.start))}\nTime: ${TaskHistory.duration(t.durationMs(now))}\n" +
-            "Steps: ${t.steps}\n$how\n\nStep-by-step replay comes in a later update."
+            "Steps: ${t.steps}\n$how"
         AlertDialog.Builder(this).setTitle(TaskHistory.titleOf(t)).setMessage(msg).setPositiveButton("OK", null).show()
     }
 
@@ -744,16 +745,59 @@ class MainActivity : Activity() {
     // ---------------- Activity ----------------
     private fun activityScreen() {
         header()
-        title("Activity", "What AIs did on this phone. Kept on this phone only.")
-        val all = ActivityLog.all()
-        if (all.isEmpty()) {
-            add(Ui.text(this, "Nothing yet.", 13.5f, pal.t3).apply { setPadding(dp(4), 0, 0, 0) })
-            return
+        title("Activity", "What AIs did on this phone. Tap a task to replay it step by step. Kept on this phone only.")
+        val tasks = TaskHistory.recent(60)
+        val now = System.currentTimeMillis()
+        add(Ui.label(this, "Tasks"), 4)
+        if (tasks.isEmpty()) {
+            add(Ui.text(this, "No AI tasks yet.", 13.5f, pal.t3).apply { setPadding(dp(4), 0, 0, 0) }, 4)
+        } else {
+            val c = Ui.card(this)
+            tasks.forEachIndexed { i, t -> if (i > 0) c.addView(Ui.divider(this)); c.addView(historyRow(t, now)) }
+            add(c, 6)
         }
-        val c = Ui.card(this)
-        all.forEachIndexed { i, e -> if (i > 0) c.addView(Ui.divider(this)); c.addView(logRow(e)) }
-        add(c)
+        val all = ActivityLog.all()
+        add(Ui.label(this, "Detailed log"), 16)
+        if (!showLog) {
+            add(Ui.button(this, if (all.isEmpty()) "Log is empty" else "Show detailed log (${all.size})", "ghost") { showLog = true; render() }, 6)
+        } else if (all.isNotEmpty()) {
+            val c = Ui.card(this)
+            all.forEachIndexed { i, e -> if (i > 0) c.addView(Ui.divider(this)); c.addView(logRow(e)) }
+            add(c, 6)
+            add(Ui.button(this, "Hide detailed log", "ghost") { showLog = false; render() }, 6)
+        }
         content.addView(Ui.spacer(this, 16))
+    }
+
+    private var showLog = false
+
+    /** One task in the Activity list: title, AI, when, steps, result, and a small first picture. */
+    private fun historyRow(t: TaskHistory.Task, now: Long): View {
+        val r = Ui.row(this).apply { setPadding(0, dp(8), 0, dp(8)); isClickable = true; gravity = Gravity.CENTER_VERTICAL }
+        val thumb = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = Ui.bg(this@MainActivity, pal.surf2, 8)
+            clipToOutline = true
+        }
+        t.stepList.lastOrNull { it.img == "y" }?.let { st ->
+            try { android.graphics.BitmapFactory.decodeFile(TaskHistory.imageFile(t, st).path)?.let { thumb.setImageBitmap(it) } } catch (e: Exception) { }
+        }
+        r.addView(thumb, LinearLayout.LayoutParams(dp(40), dp(56)).apply { marginEnd = dp(12) })
+        val col = Ui.column(this)
+        col.addView(Ui.text(this, TaskHistory.titleOf(t), 14f, pal.t1, bold = true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+        val whenText = if (t.running) "working now" else TaskHistory.ago(t.end, now)
+        val n = t.stepList.size.coerceAtLeast(t.steps)
+        col.addView(Ui.text(this, "${t.ai} · $whenText · $n ${if (n == 1) "step" else "steps"}", 12.5f, pal.t2).apply { maxLines = 1 })
+        r.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val (word, color) = when {
+            t.running -> "Running" to pal.acc
+            t.how == "finished" -> "Done" to pal.ok
+            t.how.startsWith("mode") -> "Stopped" to pal.danger
+            else -> "Ended" to pal.t3
+        }
+        r.addView(Ui.text(this, word, 12f, color, bold = true).apply { gravity = Gravity.END; setPadding(dp(8), 0, 0, 0) })
+        r.setOnClickListener { StepViewer.show(this, t, pal) }
+        return r
     }
 
     // ---------------- Settings ----------------
@@ -870,9 +914,17 @@ class MainActivity : Activity() {
             if (ModeManager.mode != Mode.OFF) ModeManager.set(ModeManager.mode, "timer changed")
             render()
         }, 6)
+        add(Ui.text(this, "Cursor speed", 13.5f, pal.t2).apply { setPadding(dp(2), 0, 0, 0) }, 2)
+        add(Ui.segmented(this, listOf("smooth" to "Smooth", "fast" to "Fast", "instant" to "Instant"), Prefs.cursorSpeed, textSize = 12.5f) { k ->
+            Prefs.cursorSpeed = k; render()
+        }, 6)
         val cc = Ui.card(this).apply { setPadding(dp(16), dp(4), dp(16), dp(4)) }
         cc.addView(settingRow("Show AI cursor", "See where the AI taps (Control only)", Ui.toggle(this, Prefs.showCursor) {
             Prefs.showCursor = it; render()
+        }))
+        cc.addView(Ui.divider(this))
+        cc.addView(settingRow("Auto fix small problems", "Tap again if nothing happened, close popups like \"Not now\". Never presses Allow, OK, Buy or Install.", Ui.toggle(this, Prefs.autoFix) {
+            Prefs.autoFix = it; render()
         }))
         cc.addView(Ui.divider(this))
         cc.addView(settingRow("Show activity text", "A short line next to the round button, like \"Opening WhatsApp…\"", Ui.toggle(this, Prefs.activityText) {
@@ -892,14 +944,44 @@ class MainActivity : Activity() {
         cc.addView(settingRow("Allowed apps", appsSub, chevron()) { go("apps") })
         add(cc, 12)
 
+        add(Ui.label(this, "Lock screen"), 4)
+        val lc = Ui.card(this).apply { setPadding(dp(16), dp(4), dp(16), dp(4)) }
+        lc.addView(settingRow("Allow AI to wake screen", "The AI can turn the screen on. With a PIN, pattern or fingerprint, only you unlock. The AI never enters them.", Ui.toggle(this, Prefs.allowWake) {
+            Prefs.allowWake = it; RelayService.stateChanged(); render()
+        }))
+        if (Prefs.allowWake) {
+            lc.addView(Ui.divider(this))
+            lc.addView(settingRow("Dismiss swipe lock", "If your phone has no PIN (swipe only), the lock goes away by itself", Ui.toggle(this, Prefs.dismissSwipeLock) {
+                Prefs.dismissSwipeLock = it; render()
+            }))
+        }
+        add(lc, 12)
+
+        add(Ui.label(this, "Battery"), 4)
+        val bc = Ui.card(this).apply { setPadding(dp(16), dp(4), dp(16), dp(4)) }
+        bc.addView(settingRow("Battery saver when idle", "Checks the link less often when no AI is working. The first command after a long break may take a second longer.", Ui.toggle(this, Prefs.batterySaver) {
+            Prefs.batterySaver = it; RelayService.stateChanged(); render()
+        }))
+        add(bc, 12)
+
         add(Ui.label(this, "History"), 4)
         val hc = Ui.card(this).apply { setPadding(dp(16), dp(4), dp(16), dp(12)) }
         val nAll = TaskHistory.all().size
-        hc.addView(settingRow("AI tasks on this phone", "$nAll ${if (nAll == 1) "task" else "tasks"} · kept for 30 days, only on this phone", null))
+        val mb = TaskHistory.imageBytes() / (1024.0 * 1024.0)
+        hc.addView(settingRow("AI tasks on this phone", "$nAll ${if (nAll == 1) "task" else "tasks"} · pictures ${String.format(Locale.US, "%.1f", mb)} MB · only on this phone", null))
+        hc.addView(Ui.divider(this))
+        hc.addView(settingRow("Save step images", "A small picture after each AI step, for the replay. Banking apps and password screens are hidden.", Ui.toggle(this, Prefs.stepImages) {
+            Prefs.stepImages = it; render()
+        }))
+        hc.addView(Ui.divider(this))
+        hc.addView(Ui.text(this, "Keep history", 13.5f, pal.t2).apply { setPadding(0, dp(10), 0, 0) })
+        hc.addView(Ui.segmented(this, Prefs.KEEP_CHOICES.map { "$it" to if (it == 1) "1 day" else "$it days" }, "${Prefs.keepDays}", textSize = 12.5f) { k ->
+            Prefs.keepDays = k.toInt(); TaskHistory.prune(); render()
+        }, Ui.lp(this, 6))
         hc.addView(Ui.button(this, "Clear task history", "danger") {
             AlertDialog.Builder(this)
                 .setTitle("Clear task history?")
-                .setMessage("This removes the AI task list and the Home numbers. It can't be undone.")
+                .setMessage("This removes the AI task list, step pictures and the Home numbers. It can't be undone.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Clear") { _, _ -> TaskHistory.clear(); render() }
                 .show()

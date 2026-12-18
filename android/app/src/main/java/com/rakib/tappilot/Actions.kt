@@ -33,6 +33,15 @@ object Actions {
     /** Name of the AI whose command is running, for the on-screen cursor. */
     @Volatile
     var aiName = "AI"
+    /** The running step was approved as Important: auto fix never taps it a second time. */
+    @Volatile
+    var stepImportant = false
+    /** Where the last touch of this step landed (for the history replay), -1 = none. */
+    @Volatile
+    var lastX = -1
+    @Volatile
+    var lastY = -1
+    private fun mark(x: Int, y: Int) { lastX = x; lastY = y }
 
     // ---------- visible cursor and feel ----------
     @Suppress("DEPRECATION")
@@ -48,6 +57,7 @@ object Actions {
 
     /** Move the AI cursor to the point before touching it. Touches then pass through the island. */
     private fun touchStart(x: Int, y: Int) {
+        mark(x, y)
         CursorOverlay.glideTo(x, y, aiName)
         IslandOverlay.passThrough(true)
     }
@@ -109,6 +119,7 @@ object Actions {
         val target = ScreenReader.clickTarget(n)
         val (x, y) = center(n)
         if (target != null) {
+            mark(x, y)
             CursorOverlay.glideTo(x, y, aiName)
             if (target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                 CursorOverlay.tapped(x, y)
@@ -124,13 +135,18 @@ object Actions {
         val id = args.optString("element_id")
         if (id.isNotEmpty()) {
             val n = ScreenReader.node(id)
-            val how = tapNode(svc, n)
-            return JSONObject().put("tapped", id).put("label", ScreenReader.labelOf(n).take(80)).put("method", how)
+            val label = ScreenReader.labelOf(n).take(80)
+            val r = AutoFix.tapChecked(svc, n, stepImportant)
+            return withFix(JSONObject().put("tapped", id).put("label", label).put("method", r.method), r)
         }
         if (!args.has("x") || !args.has("y")) throw CmdError("bad_arguments", "Give element_id, or x and y.")
         val x = args.getInt("x"); val y = args.getInt("y")
+        val pkg = ScreenReader.nodeAt(svc, x, y)?.packageName?.toString() ?: svc.currentPackage()
+        AutoFix.checkNotCovered(svc, pkg)
+        val m = PhoneAccessibilityService.mark(pkg)
         if (!tapPoint(svc, x, y)) throw CmdError("failed", "The tap did not go through.")
         return JSONObject().put("tapped", JSONArray().put(x).put(y)).put("method", "gesture")
+            .put("changed", PhoneAccessibilityService.waitChange(m, 400))
     }
 
     fun tapText(svc: PhoneAccessibilityService, args: JSONObject): JSONObject {
@@ -141,11 +157,25 @@ object Actions {
         if (index >= matches.size) throw CmdError("not_found", "Only ${matches.size} match(es) for \"$text\".")
         val n = matches[index]
         if (ScreenReader.isSensitive(n)) throw CmdError("blocked_field", "That is a password or PIN field.")
-        val how = tapNode(svc, n)
+        val label = ScreenReader.labelOf(n).take(80)
         val r = Rect(); n.getBoundsInScreen(r)
-        return JSONObject().put("tapped", ScreenReader.labelOf(n).take(80)).put("matches", matches.size)
-            .put("bounds", JSONArray().put(r.left).put(r.top).put(r.right).put(r.bottom)).put("method", how)
+        val fix = AutoFix.tapChecked(svc, n, stepImportant)
+        return withFix(JSONObject().put("tapped", label).put("matches", matches.size)
+            .put("bounds", JSONArray().put(r.left).put(r.top).put(r.right).put(r.bottom)).put("method", fix.method), fix)
     }
+
+    /** changed = the screen reacted; recovered = what auto fix did (retap, closed_popup:Not now). */
+    private fun withFix(o: JSONObject, r: AutoFix.TapResult): JSONObject {
+        o.put("changed", r.changed)
+        if (r.recovered.isNotEmpty()) o.put("recovered", JSONArray(r.recovered))
+        lastFix = r.recovered.joinToString(", ")
+        return o
+    }
+
+    /** What auto fix did in the last tap (for the history), "" = nothing. */
+    @Volatile
+    var lastFix = ""
+
 
     fun longPress(svc: PhoneAccessibilityService, args: JSONObject): JSONObject {
         val dur = args.optInt("duration_ms", 800).toLong()
@@ -155,6 +185,7 @@ object Actions {
             var cur: AccessibilityNodeInfo? = n
             var hops = 0
             val (lx, ly) = center(n)
+            mark(lx, ly)
             CursorOverlay.glideTo(lx, ly, aiName)
             while (cur != null && hops < 6) {
                 if (cur.isLongClickable && cur.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
@@ -267,15 +298,17 @@ object Actions {
             // Tap it so the real input gets focus, then use the focused input.
             if (ScreenReader.isSensitive(n)) throw CmdError("blocked_field", "Typing into password, PIN or OTP fields is not allowed.")
             tapNode(svc, n)
-            Thread.sleep(400)
-            n = svc.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: n
+            n = waitFocus(svc, 400) ?: n
         }
         if (n == null) throw CmdError("no_input", "No text input is focused. Tap the input first or give its element_id.")
         if (ScreenReader.isSensitive(n)) throw CmdError("blocked_field", "Typing into password, PIN or OTP fields is not allowed.")
         if (Prefs.isBlocked(n.packageName?.toString())) throw CmdError("blocked_app", "This app is blocked for AI control.")
         run {
             val gr = Rect(); n.getBoundsInScreen(gr)
-            if (!gr.isEmpty) CursorOverlay.glideTo(gr.centerX(), gr.centerY().coerceAtMost(gr.top + 200), aiName)
+            if (!gr.isEmpty) {
+                mark(gr.centerX(), gr.centerY().coerceAtMost(gr.top + 200))
+                CursorOverlay.glideTo(gr.centerX(), gr.centerY().coerceAtMost(gr.top + 200), aiName)
+            }
         }
 
         if (n.isEditable) {
@@ -283,10 +316,8 @@ object Actions {
             val newText = if (clear) text else existing + text
             val b = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, newText) }
             if (n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)) {
-                Thread.sleep(150)
-                n.refresh()
-                val now = n.text?.toString() ?: ""
-                if (text.isEmpty() || now.contains(text.take(40))) return typed(text, clear, "set_text")
+                // One quick check (most apps update at once), then one more a bit later.
+                if (hasText(n, text, 120) || hasText(n, text, 180)) return typed(text, clear, "set_text")
             }
         }
         // Some apps (like Samsung Notes) ignore set-text. Paste the text instead.
@@ -299,22 +330,38 @@ object Actions {
             val tx = r.centerX().coerceIn(1, sw - 2)
             val ty = (r.top + (r.height() * 0.8f).toInt()).coerceIn(r.top + 1, minOf(r.bottom - 1, sh - 2))
             if (tapPoint(svc, tx, ty)) {
-                Thread.sleep(500)
-                val m = svc.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: n
+                val m = waitFocus(svc, 500, n) ?: n
                 if (ScreenReader.isSensitive(m)) throw CmdError("blocked_field", "Typing into password, PIN or OTP fields is not allowed.")
                 if (m.isEditable) {
                     m.refresh()
                     val existing = if (m.isShowingHintText) "" else (m.text?.toString() ?: "")
                     val b = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, if (clear) text else existing + text) }
                     if (m.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)) {
-                        Thread.sleep(150); m.refresh()
-                        if ((m.text?.toString() ?: "").contains(text.take(40))) return typed(text, clear, "tap_set_text")
+                        if (hasText(m, text, 120) || hasText(m, text, 180)) return typed(text, clear, "tap_set_text")
                     }
                 }
                 if (paste(svc, m, text, clear)) return typed(text, clear, "tap_paste")
             }
         }
         throw CmdError("failed", "This input did not accept text.")
+    }
+
+    private fun hasText(n: AccessibilityNodeInfo, text: String, afterMs: Long): Boolean {
+        Thread.sleep(afterMs)
+        n.refresh()
+        return text.isEmpty() || (n.text?.toString() ?: "").contains(text.take(40))
+    }
+
+    /** Wait (up to [ms]) for an input to take focus; with [old] given, a different one. */
+    private fun waitFocus(svc: PhoneAccessibilityService, ms: Long, old: AccessibilityNodeInfo? = null): AccessibilityNodeInfo? {
+        val end = System.currentTimeMillis() + ms
+        var f: AccessibilityNodeInfo? = null
+        while (System.currentTimeMillis() < end) {
+            f = svc.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            if (f != null && f.isEditable && (old == null || f != old)) return f
+            Thread.sleep(50)
+        }
+        return f
     }
 
     private fun typed(text: String, clear: Boolean, how: String): JSONObject =
@@ -341,14 +388,22 @@ object Actions {
             node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, sel)
         }
         onMain { cm.setPrimaryClip(ClipData.newPlainText("${Config.APP_NAME} text", text)) }
-        Thread.sleep(120)
+        Thread.sleep(60)
         var ok = node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
         if (!ok) {
             // The focused input may be a child or the real editor got focus after the tap.
             val f = svc.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
             if (f != null && !ScreenReader.isSensitive(f)) ok = f.performAction(AccessibilityNodeInfo.ACTION_PASTE)
         }
-        Thread.sleep(300)
+        // Wait until the text shows (up to 400 ms) before clearing the clipboard.
+        if (ok) {
+            val end = System.currentTimeMillis() + 400
+            while (System.currentTimeMillis() < end) {
+                node.refresh()
+                if ((node.text?.toString() ?: "").contains(text.take(40))) break
+                Thread.sleep(50)
+            }
+        }
         // Don't leave the text on the clipboard.
         onMain { try { if (Build.VERSION.SDK_INT >= 28) cm.clearPrimaryClip() } catch (e: Exception) { } }
         return ok
@@ -453,7 +508,24 @@ object Actions {
     // ---------- screenshot ----------
     class Shot(val b64: String, val info: JSONObject)
 
-    private fun grab(svc: PhoneAccessibilityService): Pair<Bitmap?, Int> {
+    // Android allows about one screenshot per second; all shots (AI and step pictures) share this.
+    private val shotLock = Any()
+    @Volatile
+    private var lastShotAt = 0L
+
+    private fun grab(svc: PhoneAccessibilityService): Pair<Bitmap?, Int> = synchronized(shotLock) {
+        val wait = 1000 - (android.os.SystemClock.elapsedRealtime() - lastShotAt)
+        if (wait > 0) Thread.sleep(wait + 20)
+        try { grabNow(svc) } finally { lastShotAt = android.os.SystemClock.elapsedRealtime() }
+    }
+
+    /** Picture for the history (no cursor hiding). Null if not possible right now. */
+    fun grabForThumb(svc: PhoneAccessibilityService): Bitmap? {
+        if (android.os.SystemClock.elapsedRealtime() - lastShotAt < 1000) return null
+        return grab(svc).first
+    }
+
+    private fun grabNow(svc: PhoneAccessibilityService): Pair<Bitmap?, Int> {
         val latch = CountDownLatch(1)
         var bmp: Bitmap? = null
         var err = 0
@@ -480,11 +552,12 @@ object Actions {
     fun screenshot(svc: PhoneAccessibilityService, maxSize: Int): Shot {
         var (bmp, err) = grab(svc)
         if (bmp == null && err == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
-            Thread.sleep(1100)
+            // grab() waits for the rest of the one-second gap itself.
             val again = grab(svc)
             bmp = again.first; err = again.second
         }
         val full = bmp ?: throw CmdError("failed", "Could not take a screenshot (code $err).")
+        try { StepShots.fromShot(svc, full) } catch (e: Exception) { }
         val longest = max(full.width, full.height)
         val scale = min(1.0, maxSize.toDouble() / longest)
         val out = if (scale < 1.0) Bitmap.createScaledBitmap(full, (full.width * scale).toInt(), (full.height * scale).toInt(), true) else full

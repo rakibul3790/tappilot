@@ -26,7 +26,7 @@ import kotlin.random.Random
 class RelayService : Service() {
 
     private val client = OkHttpClient.Builder()
-        .pingInterval(25, TimeUnit.SECONDS)
+        // No built-in ping: the app pings itself, every 25 s while in use and every 120 s when idle.
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
@@ -38,6 +38,32 @@ class RelayService : Service() {
     private var backoffSeconds = 1
     private val rpcs = ConcurrentHashMap<String, (JSONObject?, String?) -> Unit>()
     private var netCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var lastRx = 0L
+    private val pingTask = object : Runnable {
+        override fun run() {
+            handler.removeCallbacks(this)
+            tick()
+            handler.postDelayed(this, if (linkState == "active") 25_000L else 120_000L)
+        }
+    }
+
+    /** Point 10: link check; switches between active and idle and tells the relay. */
+    private fun tick() {
+        val now = if (isActive()) "active" else "idle"
+        if (now != linkState) {
+            linkState = now
+            sendState()
+        }
+        PhoneAccessibilityService.instance?.setLight(now == "idle" && Prefs.batterySaver)
+        if (!connected) return
+        val gen = generation
+        val sentAt = android.os.SystemClock.elapsedRealtime()
+        if (!sendRaw(JSONObject().put("type", "ping").put("t", System.currentTimeMillis()))) return
+        // No answer in 20 s: the link is dead even if the socket looks open. Reconnect.
+        handler.postDelayed({
+            if (gen == generation && connected && lastRx < sentAt) ws?.cancel()
+        }, 20_000L)
+    }
     private val modeListener: () -> Unit = {
         Notifications.refresh(this)
         sendState()
@@ -69,6 +95,8 @@ class RelayService : Service() {
         ModeManager.removeListener(modeListener)
         netCallback?.let { getSystemService(ConnectivityManager::class.java)!!.unregisterNetworkCallback(it) }
         handler.removeCallbacks(reconnectTask)
+        handler.removeCallbacks(pingTask)
+        PhoneAccessibilityService.instance?.setLight(false)
         generation++
         ws?.close(1000, "service stopped")
         ws = null
@@ -111,12 +139,18 @@ class RelayService : Service() {
             connected = true
             lastError = null
             backoffSeconds = 1
+            lastRx = android.os.SystemClock.elapsedRealtime()
             sendState()
-            handler.post { Notifications.refresh(this@RelayService); changed() }
+            handler.post {
+                Notifications.refresh(this@RelayService); changed()
+                handler.removeCallbacks(pingTask)
+                handler.postDelayed(pingTask, 5_000L)
+            }
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
             if (gen != generation) return
+            lastRx = android.os.SystemClock.elapsedRealtime()
             val msg = try { JSONObject(text) } catch (e: Exception) { return }
             handle(msg)
         }
@@ -136,6 +170,7 @@ class RelayService : Service() {
         connected = false
         ws = null
         generation++
+        handler.removeCallbacks(pingTask)
         CommandExecutor.denyPending()
         for ((_, cb) in rpcs) cb(null, "Disconnected")
         rpcs.clear()
@@ -202,6 +237,28 @@ class RelayService : Service() {
             private set
         @Volatile var serverOffsetMs = 0L
             private set
+        /** "active" while the AI works or might soon; "idle" otherwise (slower link checks). */
+        @Volatile var linkState = "active"
+            private set
+
+        fun isActive(): Boolean {
+            if (!Prefs.batterySaver) return true
+            if (AiSession.state != AiSession.State.IDLE) return true
+            val last = CommandExecutor.lastCmdAt
+            if (last > 0 && android.os.SystemClock.elapsedRealtime() - last < 5 * 60_000L) return true
+            val app = App.instance
+            return ModeManager.mode == Mode.CONTROL && DeviceInfo.screenOn(app) && !DeviceInfo.isLocked(app)
+        }
+
+        /** A command arrived: go active at once (full screen events back before the action runs). */
+        fun activity() {
+            if (linkState == "active") return
+            val latch = java.util.concurrent.CountDownLatch(1)
+            main.post {
+                try { instance?.pingTask?.run() ?: PhoneAccessibilityService.instance?.setLight(false) } finally { latch.countDown() }
+            }
+            latch.await(500, TimeUnit.MILLISECONDS)
+        }
         private val listeners = CopyOnWriteArrayList<() -> Unit>()
         private val main = Handler(Looper.getMainLooper())
 
@@ -216,7 +273,11 @@ class RelayService : Service() {
         fun send(obj: JSONObject): Boolean = instance?.sendRaw(obj) ?: false
 
         fun stateChanged() {
-            main.post { instance?.sendState() }
+            main.post {
+                val svc = instance ?: return@post
+                // Task started/ended, screen on/off, mode changed: the link may switch active/idle now.
+                if ((if (isActive()) "active" else "idle") != linkState) svc.pingTask.run() else svc.sendState()
+            }
         }
 
         /** Ask the relay something (new code, keys, AI list). The callback runs on the main thread. */

@@ -12,7 +12,72 @@ object ScreenReader {
     private val nodes = ConcurrentHashMap<String, AccessibilityNodeInfo>()
 
     /** Drop saved element ids (screen changed under us: lock, screen off, service restart). */
-    fun forget() = nodes.clear()
+    fun forget() { nodes.clear(); cache = null }
+
+    // Last read, reused for 300 ms if nothing on screen changed (saves a second walk of the tree).
+    private class Cached(val key: String, val seq: Long, val at: Long, val json: JSONObject)
+    @Volatile private var cache: Cached? = null
+
+    /** compact (default): short keys, only what is useful to act on. full: every field. */
+    fun read(svc: PhoneAccessibilityService, includeAll: Boolean, mode: String): JSONObject {
+        val compact = mode != "full"
+        val key = "$compact/$includeAll"
+        val now = android.os.SystemClock.elapsedRealtime()
+        val seq = PhoneAccessibilityService.eventSeq
+        cache?.let { c -> if (c.key == key && c.seq == seq && now - c.at < 300) return JSONObject(c.json.toString()).put("cached", true) }
+        val out = if (compact) readCompact(svc, includeAll) else read(svc, includeAll)
+        cache = Cached(key, seq, now, out)
+        return out
+    }
+
+    private fun readCompact(svc: PhoneAccessibilityService, includeAll: Boolean): JSONObject {
+        nodes.clear()
+        val list = JSONArray()
+        var count = 0
+        var truncated = false
+        val rect = Rect()
+        fun walk(n: AccessibilityNodeInfo, depth: Int) {
+            if (count >= Config.MAX_ELEMENTS) { truncated = true; return }
+            if (depth > 60) return
+            if (!n.isVisibleToUser) return
+            val text = textOf(n)
+            val desc = n.contentDescription?.toString()?.take(Config.MAX_TEXT) ?: ""
+            val act = n.isClickable || n.isEditable || n.isScrollable || n.isCheckable
+            if (act || text.isNotEmpty() || desc.isNotEmpty() || includeAll) {
+                n.getBoundsInScreen(rect)
+                if (!rect.isEmpty || includeAll) {
+                    val id = "e$count"
+                    count++
+                    nodes[id] = n
+                    val label = listOf(text, desc).filter { it.isNotEmpty() }.distinct().joinToString(" · ")
+                    val e = JSONObject().put("id", id)
+                    if (label.isNotEmpty()) e.put("t", label)
+                    e.put("b", JSONArray().put(rect.left).put(rect.top).put(rect.right).put(rect.bottom))
+                    if (n.isClickable) e.put("c", 1)
+                    if (n.isEditable) {
+                        e.put("e", 1)
+                        if (!isSensitive(n)) n.hintText?.let { if (label.isEmpty()) e.put("h", it.toString().take(60)) }
+                        if (n.isFocused) e.put("f", 1)
+                    }
+                    if (n.isScrollable) e.put("s", 1)
+                    if (n.isCheckable) e.put("k", if (n.isChecked) 1 else 0)
+                    if (!n.isEnabled) e.put("off", 1)
+                    if (isSensitive(n)) e.put("pw", 1)
+                    list.put(e)
+                }
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it, depth + 1) }
+        }
+        for (r in roots(svc)) walk(r, 0)
+        val (w, h) = DeviceInfo.screenSize(svc)
+        return JSONObject()
+            .put("package", svc.currentPackage() ?: "")
+            .put("screen", JSONArray().put(w).put(h))
+            .put("keys", "t=text, b=bounds, c=clickable, e=editable, f=focused, s=scrollable, k=checked, h=hint, off=disabled, pw=password")
+            .put("elements", list)
+            .put("count", count)
+            .put("truncated", truncated)
+    }
 
     /** Roots of the windows the AI may see: apps, system UI and keyboard; never our own popups or blocked apps. */
     fun roots(svc: PhoneAccessibilityService): List<AccessibilityNodeInfo> {
@@ -51,6 +116,7 @@ object ScreenReader {
     }
 
     fun read(svc: PhoneAccessibilityService, includeAll: Boolean): JSONObject {
+        cache = null
         nodes.clear()
         val list = JSONArray()
         var count = 0

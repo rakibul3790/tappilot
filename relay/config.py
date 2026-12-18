@@ -52,6 +52,7 @@ class Settings:
         self.port = int(get("port", "8792"))
         self.cmd_timeout = float(get("cmd_timeout", "15"))
         self.approval_timeout = float(get("approval_timeout", "45"))
+        self.reconnect_wait = float(get("reconnect_wait", "10"))
         self.rate_per_min = int(get("rate_per_min", "60"))
         self.cimd = str(get("cimd", "1")) == "1"
         self.access_ttl = int(get("access_ttl", "3600"))

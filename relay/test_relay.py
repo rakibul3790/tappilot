@@ -39,7 +39,7 @@ class Server:
         self.port = free_port()
         self.base = f"http://127.0.0.1:{self.port}"
         self.dir = tempfile.mkdtemp()
-        opts = dict(public_url=self.base, data_dir=self.dir, cmd_timeout=3, approval_timeout=4, rate_per_min=600)
+        opts = dict(public_url=self.base, data_dir=self.dir, cmd_timeout=3, approval_timeout=4, rate_per_min=600, reconnect_wait=0)
         opts.update(over)
         self.settings = Settings(**opts)
         self.app = create_app(self.settings, fetcher=fetcher)
@@ -619,3 +619,75 @@ def test_version_comes_from_version_file():
     if os.path.exists(root):
         assert config.VERSION == open(root).read().strip()
     assert config.VERSION.count(".") == 2
+
+
+def test_new_v15_tools_listed_with_tiers():
+    from mcp_server import TOOLS, TOOL_BY_NAME
+    for name in ("run_steps", "wake_phone", "lock_phone", "keep_screen_on"):
+        assert name in TOOL_BY_NAME
+    assert all(t.get("tier") for t in TOOLS)
+    modes = TOOL_BY_NAME["get_screen"]["inputSchema"]["properties"]["mode"]["enum"]
+    assert set(modes) == {"compact", "full"}
+
+
+def test_run_steps_checks_every_step():
+    from mcp_server import TOOL_BY_NAME, _check_args
+    schema = TOOL_BY_NAME["run_steps"]["inputSchema"]
+    ok = {"steps": [{"tool": "tap", "args": {"element_id": "e1"}}, {"tool": "press_key", "args": {"key": "back"}}]}
+    assert _check_args(schema, ok) is None
+    assert _check_args(schema, {"steps": []}) is not None
+    assert _check_args(schema, {"steps": [{"tool": "tap", "args": {"element_id": "e1"}}] * 11}) is not None
+    assert _check_args(schema, {"steps": [{"tool": "screenshot", "args": {}}]}) is not None
+    assert _check_args(schema, {"steps": [{"tool": "press_key", "args": {"key": "power"}}]}) is not None
+    assert _check_args(schema, {"steps": [{"tool": "tap", "args": {"element_id": 5}}]}) is not None
+
+
+def test_run_steps_goes_to_phone_as_one_command(srv):
+    phone = FakePhone(srv, pair(srv))
+    key = key_for(phone)
+    steps = [{"tool": "tap", "args": {"element_id": "e1"}}, {"tool": "press_key", "args": {"key": "back"}}]
+    res = mcp(srv, key, "tools/call", {"name": "run_steps", "arguments": {"steps": steps, "intent": "t"}}).json()["result"]
+    assert res["isError"] is False
+    assert phone.seen[-1]["tool"] == "run_steps" and len(phone.seen[-1]["args"]["steps"]) == 2
+    assert phone.seen[-1]["ttl_ms"] > 3000
+    res = mcp(srv, key, "tools/call", {"name": "wake_phone", "arguments": {"wait_unlock_s": 5}}).json()["result"]
+    assert res["isError"] is False and phone.seen[-1]["tool"] == "wake_phone"
+    phone.close()
+
+
+def test_short_reconnect_wait():
+    s = Server(reconnect_wait=1)
+    try:
+        phone = FakePhone(s, pair(s))
+        key = key_for(phone)
+        phone.close()
+        time.sleep(0.3)
+        t = time.time()
+        res = mcp(s, key, "tools/call", {"name": "tap", "arguments": {"element_id": "e1"}}).json()["result"]
+        took = time.time() - t
+        assert res["isError"] and res["content"][0]["text"].startswith("phone_offline")
+        assert 0.8 < took < 3
+    finally:
+        s.stop()
+
+
+def test_phone_back_during_reconnect_wait_gets_command():
+    s = Server(reconnect_wait=5)
+    try:
+        token = pair(s)
+        phone = FakePhone(s, token)
+        key = key_for(phone)
+        phone.close()
+        time.sleep(0.3)
+        box = {}
+
+        def back():
+            time.sleep(0.8)
+            box["p"] = FakePhone(s, token)
+
+        threading.Thread(target=back, daemon=True).start()
+        res = mcp(s, key, "tools/call", {"name": "tap", "arguments": {"element_id": "e1"}}).json()["result"]
+        assert res["isError"] is False
+        box["p"].close()
+    finally:
+        s.stop()

@@ -10,7 +10,7 @@ Group=tappilot
 WorkingDirectory=/opt/tappilot-relay/app
 EnvironmentFile=/opt/tappilot-relay/app/.env
 Environment=TAPPILOT_ENV_FILE=/opt/tappilot-relay/app/.env
-ExecStart=/opt/tappilot-relay/venv/bin/uvicorn app:app --host 127.0.0.1 --port 8792 --workers 1 --proxy-headers --forwarded-allow-ips 127.0.0.1 --no-server-header
+ExecStart=/opt/tappilot-relay/venv/bin/uvicorn app:app --host 127.0.0.1 --port 8792 --workers 1 --proxy-headers --forwarded-allow-ips 127.0.0.1 --no-server-header --ws-ping-interval 120 --ws-ping-timeout 30
 Restart=always
 RestartSec=3
 NoNewPrivileges=true
