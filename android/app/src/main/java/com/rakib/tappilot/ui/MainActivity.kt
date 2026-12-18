@@ -39,6 +39,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.rakib.tappilot.ActivityLog
+import com.rakib.tappilot.A11yHealth
 import com.rakib.tappilot.Config
 import com.rakib.tappilot.CursorOverlay
 import com.rakib.tappilot.IslandOverlay
@@ -321,15 +322,43 @@ class MainActivity : Activity() {
     }
 
     private fun chooseMode(m: Mode) {
-        if (m != Mode.OFF && PhoneAccessibilityService.instance == null) {
+        if (m == Mode.OFF) { ModeManager.set(m); return }
+        if (!A11yHealth.enabledInSettings(this)) {
             toast("Turn on the Accessibility service first")
             openAccessibility()
             return
         }
-        ModeManager.set(m)
+        // On in Settings: check it really works, repair if needed (off the main thread).
+        Thread {
+            val p = A11yHealth.ensure(applicationContext)
+            runOnUiThread {
+                if (p.usable) {
+                    ModeManager.set(m)
+                } else {
+                    toast(when (p.state) {
+                        A11yHealth.State.NO_WINDOW -> "Can't read the screen yet. Try again, or tap Fix."
+                        else -> "Accessibility is on but not running. Tap Fix."
+                    })
+                }
+                render()
+            }
+        }.start()
+    }
+
+    /** Fix button: try the automatic repair first, then send the user to Settings if it fails. */
+    private fun fixAccessibility() {
+        Thread {
+            val p = A11yHealth.ensure(applicationContext, 4000)
+            runOnUiThread {
+                if (p.usable) toast("Accessibility works again")
+                else { toast("Turn ${Config.APP_NAME} Off, then On here"); openAccessibility() }
+                render()
+            }
+        }.start()
     }
 
     private fun accessibilityOn() = PhoneAccessibilityService.instance != null
+    private fun accessibilityStuck() = !accessibilityOn() && A11yHealth.enabledInSettings(this)
     private fun notificationsOn() = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
     private fun batteryOk() = getSystemService(PowerManager::class.java)!!.isIgnoringBatteryOptimizations(packageName)
 
@@ -337,7 +366,9 @@ class MainActivity : Activity() {
         if (accessibilityOn() && notificationsOn() && batteryOk()) return null
         val c = Ui.card(this).apply { background = Ui.bg(this@MainActivity, pal.amberBg, 16) }
         c.addView(Ui.text(this, "Finish setup", 16f, pal.t1, bold = true))
-        if (!accessibilityOn()) {
+        if (accessibilityStuck()) {
+            c.addView(permRow("Accessibility not running", "It is On in Settings, but Android stopped it.", "Fix") { fixAccessibility() })
+        } else if (!accessibilityOn()) {
             c.addView(permRow("Accessibility service", "Needed to see the screen and tap.", "Turn on") { openAccessibility() })
             c.addView(Ui.text(this, "Greyed out? App info → ⋮ (top right) → Allow restricted settings, then try again.", 12.5f, pal.t2))
             c.addView(Ui.button(this, "Open App info", "link") {

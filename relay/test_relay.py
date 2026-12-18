@@ -535,3 +535,57 @@ def test_fixed_client_full_signin_with_basic_auth(srv, tmp_path, monkeypatch):
                                                 "refresh_token": tok.json()["refresh_token"]})
     assert ref.status_code == 200
     phone.close()
+
+
+def test_timing_log_and_cli(srv, tmp_path, monkeypatch, capsys):
+    import cli
+    import timings
+    calls = {"n": 0}
+
+    def handler(m):
+        calls["n"] += 1
+        if m["tool"] == "get_screen":
+            return {"ok": False, "error": {"code": "phone_locked", "message": "locked"}}
+        out = {"ok": True, "data": {"secret_text": "do not log me"}}
+        if calls["n"] % 2:
+            out["took_ms"] = 12  # new app sends its own time; old app does not
+        return out
+
+    phone = FakePhone(srv, pair(srv), handler=handler)
+    key = key_for(phone)
+    for _ in range(3):
+        mcp(srv, key, "tools/call", {"name": "tap_text", "arguments": {"text": "Send", "intent": "x"}})
+    mcp(srv, key, "tools/call", {"name": "get_screen", "arguments": {}})
+    phone.close()
+    path = os.path.join(srv.settings.data_dir, timings.FILE)
+    text = open(path).read()
+    assert "do not log me" not in text and "Send" not in text and key not in text
+    s = timings.summary(srv.settings.data_dir)
+    assert s["tap_text"]["n"] == 3 and s["tap_text"]["ok"] == 3 and s["tap_text"]["phone_median"] == 12
+    assert s["get_screen"]["ok"] == 0
+    monkeypatch.setenv("TAPPILOT_DATA_DIR", srv.settings.data_dir)
+    monkeypatch.setenv("TAPPILOT_ENV_FILE", str(tmp_path / "none.env"))
+    assert cli.main(["cli.py", "timing"]) == 0
+    out = capsys.readouterr().out
+    assert "tap_text" in out and "get_screen" in out
+
+
+def test_timing_file_stays_small(tmp_path):
+    import timings
+    monkey_max = timings.MAX_BYTES
+    timings.MAX_BYTES = 2000
+    try:
+        for i in range(400):
+            timings.record(str(tmp_path), "tap", "ok", i)
+        assert os.path.getsize(tmp_path / timings.FILE) <= 2100
+        timings.record(str(tmp_path / "missing_dir"), "tap", "ok", 1)  # never raises
+    finally:
+        timings.MAX_BYTES = monkey_max
+
+
+def test_version_comes_from_version_file():
+    import config
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "VERSION")
+    if os.path.exists(root):
+        assert config.VERSION == open(root).read().strip()
+    assert config.VERSION.count(".") == 2

@@ -11,6 +11,9 @@ import java.util.concurrent.ConcurrentHashMap
 object ScreenReader {
     private val nodes = ConcurrentHashMap<String, AccessibilityNodeInfo>()
 
+    /** Drop saved element ids (screen changed under us: lock, screen off, service restart). */
+    fun forget() = nodes.clear()
+
     /** Roots of the windows the AI may see: apps, system UI and keyboard; never our own popups or blocked apps. */
     fun roots(svc: PhoneAccessibilityService): List<AccessibilityNodeInfo> {
         val out = ArrayList<AccessibilityNodeInfo>()

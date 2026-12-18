@@ -40,9 +40,10 @@ apt-get install -y -qq python3 python3-venv >/dev/null
 echo "== 3/7 User and folders"
 id tappilot >/dev/null 2>&1 || useradd --system --home "$BASE" --shell /usr/sbin/nologin tappilot
 mkdir -p "$APP" "$BASE/data"
-for f in app.py cli.py config.py mcp_server.py oauth.py phone_hub.py security.py store.py requirements.txt .env.example test_relay.py; do
+for f in app.py cli.py config.py mcp_server.py oauth.py phone_hub.py security.py store.py timings.py requirements.txt .env.example test_relay.py; do
   install -m 0644 "$SRC/$f" "$APP/$f"
 done
+install -m 0644 "$SRC/../VERSION" "$APP/VERSION"
 if [ ! -f "$APP/.env" ]; then
   sed "s#https://relay.example.com#https://$DOMAIN#" "$SRC/.env.example" > "$APP/.env"
 fi

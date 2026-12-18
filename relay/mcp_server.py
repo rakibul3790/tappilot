@@ -1,6 +1,9 @@
 """MCP (Streamable HTTP, JSON responses, stateless) on top of the phone hub."""
 import json
 import logging
+import time
+
+import timings
 
 from config import SUPPORTED_PROTOCOLS, VERSION
 from phone_hub import PhoneError
@@ -161,12 +164,19 @@ class McpHandler:
             timeout = min(int(args.get("timeout_s") or 10), 30) + 5
         if name == "device_status" and not self.hub.online:
             return _text_result({"online": False, "message": "The phone is offline."})
+        started = time.monotonic()
         try:
             res = await self.hub.command(name, args, {"id": ai["id"], "name": ai["name"]}, timeout)
         except PhoneError as exc:
-            log.info("tool %s by %s: %s", name, ai["id"], exc.code)
+            ms = (time.monotonic() - started) * 1000
+            log.info("tool %s by %s: %s %dms", name, ai["id"], exc.code, ms)
+            timings.record(self.settings.data_dir, name, exc.code, ms)
             return _err(exc.code, exc.message)
-        log.info("tool %s by %s: %s", name, ai["id"], "ok" if res.get("ok") else "error")
+        ms = (time.monotonic() - started) * 1000
+        phone_ms = res.get("took_ms") if isinstance(res.get("took_ms"), (int, float)) else None
+        result = "ok" if res.get("ok") else str((res.get("error") or {}).get("code") or "error")
+        log.info("tool %s by %s: %s %dms", name, ai["id"], result, ms)
+        timings.record(self.settings.data_dir, name, result, ms, phone_ms)
         if not res.get("ok"):
             e = res.get("error") or {}
             return _err(str(e.get("code") or "failed"), str(e.get("message") or "The phone could not do it."))

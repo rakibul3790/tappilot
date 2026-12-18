@@ -10,6 +10,7 @@
                                code and Allow on the phone.
   python cli.py clients        list the fixed clients added with add-client
   python cli.py remove-client CLIENT_ID
+  python cli.py timing [HOURS] speed per tool (median / p95 ms), last 24 h by default
 """
 import datetime
 import os
@@ -18,6 +19,7 @@ import sys
 from config import Settings, load_dotenv
 from oauth import static_client_ok
 from store import Store
+import timings
 
 
 def main(argv):
@@ -66,6 +68,18 @@ def main(argv):
         return 0
     if cmd == "remove-client" and len(argv) > 2:
         print("Removed." if store.remove_client(argv[2], "static") else "No such fixed client.")
+        return 0
+    if cmd == "timing":
+        hours = float(argv[2]) if len(argv) > 2 else 24
+        rows = timings.summary(settings.data_dir, since_s=hours * 3600)
+        if not rows:
+            print("No timing data yet.")
+            return 0
+        print(f"Last {hours:g} h. ms = milliseconds. total = whole call, phone = time on the phone.")
+        print(f"{'tool':<16}{'calls':>6}{'ok':>5}{'total med':>11}{'total p95':>11}{'phone med':>11}{'phone p95':>11}")
+        for tool, r in rows.items():
+            f = lambda v: "-" if v is None else str(v)
+            print(f"{tool:<16}{r['n']:>6}{r['ok']:>5}{f(r['median']):>11}{f(r['p95']):>11}{f(r['phone_median']):>11}{f(r['phone_p95']):>11}")
         return 0
     print(__doc__)
     return 1

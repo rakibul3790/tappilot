@@ -36,8 +36,8 @@ object DeviceInfo {
     }
 
     fun status(ctx: Context): JSONObject {
-        val svc = PhoneAccessibilityService.instance
-        val pkg = svc?.currentPackage()
+        val health = A11yHealth.probe(ctx)
+        val pkg = health.pkg
         val (w, h) = screenSize(ctx)
         val o = JSONObject()
             .put("app", Config.APP_NAME)
@@ -47,7 +47,8 @@ object DeviceInfo {
             .put("screen_on", screenOn(ctx))
             .put("battery", battery(ctx))
             .put("charging", charging(ctx))
-            .put("accessibility", svc != null)
+            .put("accessibility", health.usable)
+            .put("accessibility_detail", A11yHealth.json(health))
             .put("screen", JSONObject().put("width", w).put("height", h))
             .put("island_camera", IslandOverlay.cameraInfo())
 

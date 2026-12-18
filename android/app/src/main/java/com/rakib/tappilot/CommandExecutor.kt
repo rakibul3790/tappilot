@@ -44,6 +44,7 @@ object CommandExecutor {
     }
 
     private fun run(msg: JSONObject) {
+        val startedAt = android.os.SystemClock.elapsedRealtime()
         val id = msg.optString("id")
         val tool = msg.optString("tool")
         val args = msg.optJSONObject("args") ?: JSONObject()
@@ -78,6 +79,7 @@ object CommandExecutor {
             IslandOverlay.onCommandEnd()
             CursorOverlay.idle()
         }
+        result.put("took_ms", android.os.SystemClock.elapsedRealtime() - startedAt)
         synchronized(recent) { recent[id] = result }
         cancelled.remove(id)
         RelayService.send(result)
@@ -127,8 +129,10 @@ object CommandExecutor {
 
         val mode = ModeManager.mode
         if (mode == Mode.OFF) throw CmdError("mode_off", "${Config.APP_NAME} is Off on the phone. Ask the user to switch on View only or Control.")
-        val svc = PhoneAccessibilityService.instance
-            ?: throw CmdError("accessibility_off", "The ${Config.APP_NAME} Accessibility service is off. Ask the user to turn it on in the app.")
+        // Check that Accessibility really works (not only that it is "on"); repair it if we can.
+        val health = A11yHealth.ensure(app)
+        if (!health.usable) throw A11yHealth.error(health)
+        val svc = PhoneAccessibilityService.instance ?: throw A11yHealth.error(A11yHealth.probe(app))
         if (tool !in VIEW_TOOLS && mode != Mode.CONTROL) throw CmdError("view_only", "The phone is in View only mode. Ask the user to switch Control on.")
         val aiControl = Prefs.aiMode(aiId) != "view"
         if (tool !in VIEW_TOOLS && !aiControl) throw CmdError("view_only", "This AI is set to View only on the phone. Ask the user to change it in the app.")

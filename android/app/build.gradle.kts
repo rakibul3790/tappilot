@@ -7,8 +7,9 @@ plugins {
 val appName = "TapPilot"
 val appId = "com.rakib.tappilot"
 val defaultRelay = "https://relay.example.com"
-val appVersion = "1.0.5"
-val appVersionCode = 6
+// Version: only in the VERSION file at the repo root (relay reads the same file).
+val appVersion = rootProject.file("../VERSION").readText().trim()
+val appVersionCode = appVersion.split(".").map { it.toInt() }.let { (a, b, c) -> a * 10000 + b * 100 + c }
 // ======================================================
 
 // Fixed signing key (made and kept by the GitHub build, never in the repo as plain file).

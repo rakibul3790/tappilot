@@ -35,7 +35,7 @@ class ControlTile : TileService() {
 
     override fun onClick() {
         super.onClick()
-        if (!SecureStore.hasToken() || PhoneAccessibilityService.instance == null) {
+        if (!SecureStore.hasToken() || !A11yHealth.enabledInSettings(this)) {
             openApp()
             return
         }

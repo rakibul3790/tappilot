@@ -4,7 +4,21 @@ The product name lives only here (TAPPILOT_APP_NAME) so it can change in one pla
 """
 import os
 
-VERSION = "1.0.5"
+def _read_version() -> str:
+    """Version lives only in the VERSION file (repo root; install.sh copies it next to this file)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for p in (os.path.join(here, "VERSION"), os.path.join(here, "..", "VERSION")):
+        try:
+            with open(p, encoding="utf-8") as f:
+                v = f.read().strip()
+            if v:
+                return v
+        except OSError:
+            pass
+    return "0.0.0"
+
+
+VERSION = _read_version()
 
 # MCP protocol versions this relay understands, newest first.
 SUPPORTED_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26"]
