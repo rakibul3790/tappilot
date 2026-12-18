@@ -84,8 +84,8 @@ TOOLS = [
                            "gone": {"type": "boolean"}}, ["text"]),
      "annotations": {"readOnlyHint": True}},
     {"name": "finish_task", "tier": "view",
-     "description": "Call this once, when the user's whole task is done. The phone goes back to the AI app the user "
-                    "started from, hides the AI button and gives the screen back to the user. A new command later starts a new task.",
+     "description": "Call this once, when the user's whole command is fully done (not between steps). The phone hides the "
+                    "AI cursor and button and gives the screen back to the user. A new command later starts a new task.",
      "inputSchema": _view({"summary": {"type": "string", "maxLength": 200,
                                        "description": "One short plain line of what was done, shown on the phone."},
                            "intent": _INTENT})},

@@ -1,6 +1,5 @@
 package com.rakib.tappilot
 
-import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -16,7 +15,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  *           the AI read the screen again before its next action.
  *
  * Starts by itself with the AI's first command in Control mode. Ends when the AI calls
- * finish_task (phone goes back to the app the task came from), on Off / Stop, or after a quiet time.
+ * finish_task (the cursor and the button hide, Control stays on), on Off / Stop, or after a quiet time.
  * State changes run on the main thread; [awaitGo] is called from the command thread.
  */
 object AiSession {
@@ -26,8 +25,6 @@ object AiSession {
         private set
     @Volatile var aiName = "AI"
         private set
-    /** App on screen when the task started (usually the AI app the user typed in). */
-    @Volatile private var originPkg: String? = null
     /** After Hand back: the next action must read the screen first. */
     @Volatile private var needsReread = false
     @Volatile private var lastCmdAt = 0L
@@ -56,6 +53,7 @@ object AiSession {
         state = s
         synchronized(lock) { lock.notifyAll() }
         TouchShield.update()
+        EdgeGlow.update()      // before the button, so the glow window sits under it
         BubbleOverlay.update()
         RelayService.stateChanged()
         for (l in listeners) l()
@@ -69,12 +67,10 @@ object AiSession {
     fun commandStarting(svc: PhoneAccessibilityService, ai: String) {
         lastCmdAt = SystemClock.elapsedRealtime()
         if (state != State.IDLE) return
-        val pkg = try { svc.currentPackage() } catch (e: Exception) { null }
         val latch = java.util.concurrent.CountDownLatch(1)
         onMain {
             if (state == State.IDLE && ModeManager.mode == Mode.CONTROL) {
                 aiName = ai
-                originPkg = pkg?.takeIf { isReturnable(svc, it) }
                 needsReread = false
                 set(State.RUNNING)
                 main.removeCallbacks(idleCheck)
@@ -149,49 +145,25 @@ object AiSession {
     }
 
     // ---------- end ----------
-    /** finish_task from the AI: go back to the app the task came from and give the screen back. */
+    /** finish_task from the AI: the whole task is done. Cursor, button and glow hide; Control stays on. */
     fun finish(svc: PhoneAccessibilityService, summary: String): org.json.JSONObject {
-        val back = originPkg
-        var opened = false
-        if (back != null) {
-            try {
-                val i = svc.packageManager.getLaunchIntentForPackage(back)
-                if (i != null) {
-                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-                    svc.startActivity(i)
-                    opened = true
-                }
-            } catch (e: Exception) { }
-        }
         val latch = java.util.concurrent.CountDownLatch(1)
         onMain { end("finished"); latch.countDown() }
         latch.await(500, java.util.concurrent.TimeUnit.MILLISECONDS)
         if (summary.isNotBlank()) IslandOverlay.onDone(summary.take(60))
         return org.json.JSONObject()
             .put("finished", true)
-            .put("returned_to", if (opened) DeviceInfo.appLabel(svc, back!!) else null)
             .put("screen_given_back", true)
     }
 
     fun end(reason: String) { onMain {
         if (state == State.IDLE) return@onMain
         main.removeCallbacks(idleCheck)
-        originPkg = null
         needsReread = false
         set(State.IDLE)
+        CursorOverlay.hideNow()
         ActivityLog.add(aiName, "session", "Task ended ($reason)", ActivityLog.Result.INFO)
     } }
-
-    /** Only real apps are worth going back to (not the home screen, system UI or TapPilot itself). */
-    private fun isReturnable(svc: PhoneAccessibilityService, pkg: String): Boolean {
-        if (pkg == svc.packageName || pkg == "com.android.systemui") return false
-        if (pkg in Config.ALWAYS_REACHABLE) return false
-        val home = try {
-            svc.packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName
-        } catch (e: Exception) { null }
-        if (pkg == home) return false
-        return svc.packageManager.getLaunchIntentForPackage(pkg) != null
-    }
 
     init {
         ModeManager.addListener { if (ModeManager.mode != Mode.CONTROL) end("mode ${ModeManager.mode.wire}") }

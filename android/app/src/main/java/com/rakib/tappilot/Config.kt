@@ -52,7 +52,7 @@ object Config {
     val AUTO_OFF_CHOICES = listOf(5, 15, 30, 60, 120, 240, 0)
 
     /** AI task (bubble + touch shield): ends by itself after this long without a command. */
-    const val SESSION_IDLE_MS = 120_000L
+    const val SESSION_IDLE_MS = 180_000L
     /** A pause or "Take control" this long without anything happening ends the task. */
     const val SESSION_PAUSE_MAX_MS = 5 * 60_000L
     const val SESSION_USER_MAX_MS = 10 * 60_000L

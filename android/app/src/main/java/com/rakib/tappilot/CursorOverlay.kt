@@ -173,10 +173,10 @@ object CursorOverlay {
         main.post { ensure()?.present(ai) }
     }
 
-    /** After a command the cursor stays where it is: it never fades while Control is on. */
+    /** After a command the cursor stays where it is while the task goes on; it hides once the task is finished. */
     fun idle() {
         main.post {
-            if (!enabled()) remove() else view?.settle()
+            if (!enabled() || AiSession.state == AiSession.State.IDLE) remove() else view?.settle()
         }
     }
 
@@ -191,6 +191,7 @@ object CursorOverlay {
             view?.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
             IslandOverlay.setHiddenForShot(hidden)
             BubbleOverlay.setHiddenForShot(hidden)
+            EdgeGlow.setHiddenForShot(hidden)
             latch.countDown()
         }
         latch.await(500, TimeUnit.MILLISECONDS)

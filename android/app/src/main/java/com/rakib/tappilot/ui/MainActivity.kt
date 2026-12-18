@@ -42,6 +42,7 @@ import com.rakib.tappilot.ActivityLog
 import com.rakib.tappilot.A11yHealth
 import com.rakib.tappilot.Config
 import com.rakib.tappilot.CursorOverlay
+import com.rakib.tappilot.EdgeGlow
 import com.rakib.tappilot.IslandOverlay
 import com.rakib.tappilot.Mode
 import com.rakib.tappilot.ModeManager
@@ -730,6 +731,22 @@ class MainActivity : Activity() {
         })
         add(cur, 6)
 
+        add(Ui.label(this, "Screen glow"), 4)
+        val gl = Ui.card(this)
+        gl.addView(GlowPreview(this, Prefs.glowOn), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(96)))
+        gl.addView(settingRow("Glow while the AI works", "Soft light from the screen edges. It goes away on Pause, Take control and when the task ends.",
+            Ui.toggle(this, Prefs.glowOn) { Prefs.glowOn = it; EdgeGlow.update(); render() }))
+        if (Prefs.glowOn) {
+            gl.addView(Ui.text(this, "Color", 13.5f, pal.t2, bold = true).apply { setPadding(0, dp(10), 0, dp(8)) })
+            val g1 = Ui.row(this)
+            val g2 = Ui.row(this).apply { setPadding(0, dp(10), 0, 0) }
+            EdgeGlow.COLORS.forEachIndexed { i, c ->
+                (if (i < 4) g1 else g2).addView(glowSwatch(c), LinearLayout.LayoutParams(0, dp(40), 1f))
+            }
+            gl.addView(g1); gl.addView(g2)
+        }
+        add(gl, 12)
+
         add(Ui.label(this, "Control"), 4)
         add(Ui.text(this, "Turns off by itself after", 13.5f, pal.t2).apply { setPadding(dp(2), 0, 0, 0) }, 2)
         add(Ui.segmented(this, Config.AUTO_OFF_CHOICES.map { "$it" to autoOffLabel(it) }, "${Prefs.autoOffMinutes}", textSize = 12.5f) { k ->
@@ -817,6 +834,40 @@ class MainActivity : Activity() {
         return f
     }
 
+    /** One glow color dot. 0 = AI colours (a soft colour wheel). */
+    private fun glowSwatch(c: Int): View {
+        val sel = Prefs.glowColor == c
+        val dot = object : View(this) {
+            private val pt = Paint(Paint.ANTI_ALIAS_FLAG)
+            override fun onDraw(cv: Canvas) {
+                val d = resources.displayMetrics.density
+                val cx = width / 2f; val cy = height / 2f
+                val r = 15 * d
+                if (sel) {
+                    pt.style = Paint.Style.STROKE; pt.strokeWidth = 2.5f * d; pt.color = pal.t1
+                    cv.drawCircle(cx, cy, r + 4 * d, pt)
+                }
+                pt.style = Paint.Style.FILL
+                if (c == 0) {
+                    val wheel = intArrayOf(0xFF8B5CF6.toInt(), 0xFF3B82F6.toInt(), 0xFF2EC4B6.toInt(), 0xFFFF7A59.toInt(), 0xFFEC4899.toInt(), 0xFF8B5CF6.toInt())
+                    pt.shader = android.graphics.SweepGradient(cx, cy, wheel, null)
+                    cv.drawCircle(cx, cy, r, pt); pt.shader = null
+                } else { pt.color = c; cv.drawCircle(cx, cy, r, pt) }
+                pt.style = Paint.Style.STROKE; pt.strokeWidth = 1f * d; pt.color = pal.line
+                cv.drawCircle(cx, cy, r, pt)
+                if (c == 0) {
+                    pt.style = Paint.Style.FILL; pt.color = Color.WHITE; pt.textAlign = Paint.Align.CENTER
+                    pt.textSize = 10 * d; pt.isFakeBoldText = true
+                    cv.drawText("AI", cx, cy + 3.6f * d, pt)
+                }
+            }
+        }
+        val f = FrameLayout(this)
+        f.addView(dot, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        f.setOnClickListener { Prefs.glowColor = c; render() }
+        return f
+    }
+
     private fun customColorDialog() {
         val hsv = FloatArray(3)
         val start = if (Prefs.cursorColor != 0) Prefs.cursorColor else 0xFF2B44D6.toInt()
@@ -892,6 +943,31 @@ class MainActivity : Activity() {
 
     /** Live preview of the cursor with the chosen look. */
     @SuppressLint("ViewConstructor")
+    /** A small dark screen showing the edge glow as it will look. */
+    private class GlowPreview(ctx: Context, val on: Boolean) : View(ctx) {
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val clip = android.graphics.Path()
+        private val t0 = android.os.SystemClock.uptimeMillis()
+        override fun onDraw(c: Canvas) {
+            val d = resources.displayMetrics.density
+            val h = height - 8 * d
+            val w = h * 1.9f
+            val l = (width - w) / 2f; val t = 4 * d
+            val r = RectF(l, t, l + w, t + h)
+            fill.color = 0xFF0F0F14.toInt()
+            c.drawRoundRect(r, 14 * d, 14 * d, fill)
+            clip.reset(); clip.addRoundRect(r, 14 * d, 14 * d, android.graphics.Path.Direction.CW)
+            c.save(); c.clipPath(clip); c.translate(l, t)
+            val time = (android.os.SystemClock.uptimeMillis() - t0) / 1000f
+            EdgeGlow.draw(c, w, h, 16 * d, time, if (on) 1f else 0f)
+            c.restore()
+            fill.color = 0x66FFFFFF
+            fill.textAlign = Paint.Align.CENTER; fill.textSize = 11 * d
+            c.drawText(if (on) "AI is working" else "Glow is off", width / 2f, t + h / 2f + 4 * d, fill)
+            if (on) postInvalidateDelayed(40)
+        }
+    }
+
     private class CursorPreview(ctx: Context, val p: Palette) : View(ctx) {
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
         private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND }

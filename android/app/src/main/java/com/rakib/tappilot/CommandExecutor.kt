@@ -133,7 +133,7 @@ object CommandExecutor {
         val health = A11yHealth.ensure(app)
         if (!health.usable) throw A11yHealth.error(health)
         val svc = PhoneAccessibilityService.instance ?: throw A11yHealth.error(A11yHealth.probe(app))
-        // Task done: back to the app the task came from, screen given back to the user.
+        // Task done: cursor, button and glow hide; Control stays on.
         if (tool == "finish_task") return Out(AiSession.finish(svc, args.optString("summary").trim()))
         if (tool !in VIEW_TOOLS && mode != Mode.CONTROL) throw CmdError("view_only", "The phone is in View only mode. Ask the user to switch Control on.")
         val aiControl = Prefs.aiMode(aiId) != "view"

@@ -63,6 +63,16 @@ object Prefs {
         get() = sp.getBoolean("cursor_custom", false)
         set(v) = sp.edit().putBoolean("cursor_custom", v).apply()
 
+    /** Soft light at the screen edges while the AI works. */
+    var glowOn: Boolean
+        get() = sp.getBoolean("glow_on", true)
+        set(v) = sp.edit().putBoolean("glow_on", v).apply()
+
+    /** Glow colour: 0 = AI colours (several, flowing), otherwise an ARGB colour. */
+    var glowColor: Int
+        get() = sp.getInt("glow_color", 0)
+        set(v) = sp.edit().putInt("glow_color", v).apply()
+
     var showCursor: Boolean
         get() = sp.getBoolean("cursor", true)
         set(v) = sp.edit().putBoolean("cursor", v).apply()
