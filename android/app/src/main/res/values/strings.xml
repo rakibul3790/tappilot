@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="accessibility_description">Lets your own AI assistant read the screen and tap, type and swipe for you, only while you switch View or Control on. Password fields are hidden and banking apps are blocked.</string>
+    <string name="widget_desc">Switch Off, View or Control and see the last AI task.</string>
 </resources>

@@ -55,6 +55,7 @@ object AiSession {
         TouchShield.update()
         EdgeGlow.update()      // before the button, so the glow window sits under it
         BubbleOverlay.update()
+        ActivityPill.update()
         RelayService.stateChanged()
         for (l in listeners) l()
     }
@@ -72,6 +73,7 @@ object AiSession {
             if (state == State.IDLE && ModeManager.mode == Mode.CONTROL) {
                 aiName = ai
                 needsReread = false
+                TaskHistory.start(ai)
                 set(State.RUNNING)
                 main.removeCallbacks(idleCheck)
                 main.postDelayed(idleCheck, 5_000)
@@ -148,7 +150,7 @@ object AiSession {
     /** finish_task from the AI: the whole task is done. Cursor, button and glow hide; Control stays on. */
     fun finish(svc: PhoneAccessibilityService, summary: String): org.json.JSONObject {
         val latch = java.util.concurrent.CountDownLatch(1)
-        onMain { end("finished"); latch.countDown() }
+        onMain { end("finished", summary); latch.countDown() }
         latch.await(500, java.util.concurrent.TimeUnit.MILLISECONDS)
         if (summary.isNotBlank()) IslandOverlay.onDone(summary.take(60))
         return org.json.JSONObject()
@@ -156,10 +158,11 @@ object AiSession {
             .put("screen_given_back", true)
     }
 
-    fun end(reason: String) { onMain {
+    fun end(reason: String, summary: String = "") { onMain {
         if (state == State.IDLE) return@onMain
         main.removeCallbacks(idleCheck)
         needsReread = false
+        TaskHistory.end(reason, summary)
         set(State.IDLE)
         CursorOverlay.hideNow()
         ActivityLog.add(aiName, "session", "Task ended ($reason)", ActivityLog.Result.INFO)

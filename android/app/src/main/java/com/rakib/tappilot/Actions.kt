@@ -86,12 +86,15 @@ object Actions {
     fun tapPoint(svc: PhoneAccessibilityService, x: Int, y: Int, durationMs: Long = 60): Boolean {
         checkPoint(svc, x, y)
         touchStart(x, y)
+        val long = durationMs > 400
+        // Long press: the ring starts filling as the finger goes down and is full when it lifts.
+        if (long) CursorOverlay.tapped(x, y, true, durationMs)
         val p = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         var ok = false
         try {
             ok = gesture(svc, p, durationMs)
         } finally {
-            touchEnd(svc, x, y, durationMs > 400, ok)
+            if (long) { IslandOverlay.passThrough(false); if (ok) buzz(svc) } else touchEnd(svc, x, y, false, ok)
         }
         return ok
     }
@@ -177,6 +180,7 @@ object Actions {
         val clampY = { v: Int -> v.coerceIn(0, h - 1).toFloat() }
         val p = Path().apply { moveTo(clampX(x1), clampY(y1)); lineTo(clampX(x2), clampY(y2)) }
         touchStart(clampX(x1).toInt(), clampY(y1).toInt())
+        CursorOverlay.swiped(clampX(x1).toInt(), clampY(y1).toInt(), clampX(x2).toInt(), clampY(y2).toInt(), dur)
         var ok = false
         try {
             ok = gesture(svc, p, dur)
@@ -216,6 +220,7 @@ object Actions {
                 forward -> AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT
                 else -> AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT
             }
+            scrollTrail(target, dir)
             if (target.actionList.any { it.id == action.id } && target.performAction(action.id)) {
                 return JSONObject().put("scrolled", dir).put("method", "action")
             }
@@ -236,6 +241,20 @@ object Actions {
         }
         if (!ok) throw CmdError("failed", "The scroll did not go through.")
         return JSONObject().put("scrolled", dir).put("method", "gesture")
+    }
+
+    /** Show which way a list moves: the line goes the way a finger would (scroll down = finger up). */
+    private fun scrollTrail(target: AccessibilityNodeInfo, dir: String) {
+        val r = Rect(); target.getBoundsInScreen(r)
+        if (r.isEmpty) return
+        val cx = r.centerX(); val cy = r.centerY()
+        val dy = (r.height() * 0.25).toInt(); val dx = (r.width() * 0.25).toInt()
+        when (dir) {
+            "down" -> CursorOverlay.swiped(cx, cy + dy, cx, cy - dy, 320)
+            "up" -> CursorOverlay.swiped(cx, cy - dy, cx, cy + dy, 320)
+            "right" -> CursorOverlay.swiped(cx + dx, cy, cx - dx, cy, 320)
+            else -> CursorOverlay.swiped(cx - dx, cy, cx + dx, cy, 320)
+        }
     }
 
     fun typeText(svc: PhoneAccessibilityService, args: JSONObject): JSONObject {

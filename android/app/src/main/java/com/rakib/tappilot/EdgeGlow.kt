@@ -25,11 +25,9 @@ import kotlin.math.sin
  * Never takes touches. The window stays for the whole task, so it keeps its place under the round button.
  */
 object EdgeGlow {
-    /** Colours in Settings. 0 = AI colours. */
+    /** Colours in Settings. 0 = the AI theme's own colours (they flow around the screen). */
     val COLORS = listOf(0, 0xFF8B5CF6.toInt(), 0xFF3B82F6.toInt(), 0xFF2EC4B6.toInt(),
         0xFFFF7A59.toInt(), 0xFFEC4899.toInt(), 0xFFF5A524.toInt(), 0xFFFFFFFF.toInt())
-    private val AI = intArrayOf(0xFF8B5CF6.toInt(), 0xFF3B82F6.toInt(), 0xFF2EC4B6.toInt(),
-        0xFFFF7A59.toInt(), 0xFFEC4899.toInt())
 
     private val main = Handler(Looper.getMainLooper())
     private var svc: PhoneAccessibilityService? = null
@@ -41,8 +39,9 @@ object EdgeGlow {
     private fun wm(): WindowManager? = svc?.getSystemService(WindowManager::class.java)
 
     /** Some colours for the orb that match the glow: [n] of them, spread over the palette. */
-    fun palette(n: Int, colorSetting: Int = Prefs.glowColor): IntArray {
-        if (colorSetting == 0) return IntArray(n) { AI[(it * 2) % AI.size] }
+    fun palette(n: Int, colorSetting: Int = Prefs.glowColor, pack: Theme.Pack = Theme.current): IntArray {
+        val ai = pack.glow
+        if (colorSetting == 0) return IntArray(n) { ai[(it * 2) % ai.size] }
         return IntArray(n) { i -> if (i % 2 == 0) colorSetting else mix(colorSetting, 0xFFFFFFFF.toInt(), 0.35f) }
     }
 
@@ -99,10 +98,11 @@ object EdgeGlow {
      * Draw the glow into [w] x [h]. [depth] is how far the light reaches in, [k] the overall strength 0..1.
      * Corner colours drift around the screen; the light breathes slowly.
      */
-    fun draw(c: Canvas, w: Float, h: Float, depth: Float, t: Float, k: Float, colorSetting: Int = Prefs.glowColor) {
+    fun draw(c: Canvas, w: Float, h: Float, depth: Float, t: Float, k: Float, colorSetting: Int = Prefs.glowColor,
+             pack: Theme.Pack = Theme.current) {
         if (k <= 0.005f) return
         val breath = 0.78f + 0.22f * sin(t * (2f * PI.toFloat() / 3.4f))
-        val corner = IntArray(4) { i -> cornerColor(colorSetting, t, i) }
+        val corner = IntArray(4) { i -> cornerColor(colorSetting, t, i, pack.glow) }
         // top: TL -> TR, right: TR -> BR, bottom: BL -> BR, left: TL -> BL
         edge(c, 0f, 0f, w, 0f, corner[0], corner[1], depth, k * breath) { i, s -> floatArrayOf(0f, i * s, w, (i + 1) * s) }
         edge(c, 0f, 0f, 0f, h, corner[0], corner[3], depth, k * breath) { i, s -> floatArrayOf(i * s, 0f, (i + 1) * s, h) }
@@ -124,7 +124,7 @@ object EdgeGlow {
         strip.shader = null
     }
 
-    private fun cornerColor(setting: Int, t: Float, i: Int): Int {
+    private fun cornerColor(setting: Int, t: Float, i: Int, AI: IntArray): Int {
         if (setting != 0) {
             val f = (sin(t * 0.9f + i * 1.57f) + 1f) / 2f
             return mix(setting, mix(setting, 0xFFFFFFFF.toInt(), 0.4f), f)
@@ -134,7 +134,7 @@ object EdgeGlow {
         return mix(AI[a], AI[(a + 1) % AI.size], pos - pos.toInt())
     }
 
-    private fun mix(a: Int, b: Int, f: Float): Int {
+    fun mix(a: Int, b: Int, f: Float): Int {
         val g = f.coerceIn(0f, 1f)
         fun ch(sh: Int) = (((a shr sh) and 0xFF) + ((((b shr sh) and 0xFF) - ((a shr sh) and 0xFF)) * g)).toInt() and 0xFF
         return (ch(24) shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)

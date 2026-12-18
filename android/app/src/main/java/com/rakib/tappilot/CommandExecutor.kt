@@ -157,6 +157,10 @@ object CommandExecutor {
         }
 
         Actions.aiName = ai
+        if (mode == Mode.CONTROL && aiControl) {
+            ActivityPill.step(ActivityPill.textFor(tool, args))
+            TaskHistory.step(if (tool == "type_text") "" else args.optString("intent"))
+        }
         if (tool != "device_status") CursorOverlay.present(ai)
         IslandOverlay.onCommand(ai, aiControl, stepText(tool, args), args.optString("next_step").take(90), tool !in VIEW_TOOLS)
 

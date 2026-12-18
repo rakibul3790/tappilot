@@ -62,6 +62,9 @@ object BubbleOverlay {
         return Rect(p.x, p.y, p.x + p.width, p.y + p.height)
     }
 
+    /** Where the round button is on screen (null when hidden). For the activity text beside it. */
+    fun bubbleRect(): Rect? = rectOf(bubble, blp)
+
     fun attach(s: PhoneAccessibilityService) {
         svc = s
         TouchShield.addTarget(menuTarget)
@@ -144,6 +147,7 @@ object BubbleOverlay {
         try { w.addView(v, p) } catch (e: Exception) { return }
         bubble = v; blp = p
         v.popIn()
+        ActivityPill.follow()
     }
 
     private fun hideBubble() {
@@ -154,6 +158,7 @@ object BubbleOverlay {
     private fun removeBubble() {
         val v = bubble ?: return
         bubble = null; blp = null
+        ActivityPill.follow()
         moveAnim?.cancel()
         v.stop()
         try { wm()?.removeView(v) } catch (e: Exception) { }
@@ -165,6 +170,7 @@ object BubbleOverlay {
         p.x = x; p.y = y
         try { wm()?.updateViewLayout(v, p) } catch (e: Exception) { }
         positionMenu()
+        ActivityPill.follow()
     }
 
     /** After a drag: glide into a safe spot with a small spring, then remember it. */
@@ -254,7 +260,7 @@ object BubbleOverlay {
         AiSession.State.USER -> 0xFF34D399.toInt()
         else -> EdgeGlow.palette(1)[0]
     }
-    private const val INK = 0xFF0D0D12.toInt()
+    private val INK: Int get() = Theme.current.orbInk
 
     // =====================================================================
     /**
@@ -393,7 +399,7 @@ object BubbleOverlay {
             }
             // soft top-left shine, and a darker lower edge for depth
             paint.shader = RadialGradient(cx - r * 0.38f, cy - r * 0.5f, r * 0.95f,
-                intArrayOf(withAlpha(Color.WHITE, 0.30f * ak), withAlpha(Color.WHITE, 0f)), null, Shader.TileMode.CLAMP)
+                intArrayOf(withAlpha(Color.WHITE, Theme.current.orbShine * ak), withAlpha(Color.WHITE, 0f)), null, Shader.TileMode.CLAMP)
             c.drawCircle(cx, cy, r, paint)
             paint.shader = RadialGradient(cx, cy - r * 0.2f, r * 1.25f,
                 intArrayOf(0, 0, withAlpha(Color.BLACK, 0.35f * ak)), floatArrayOf(0f, 0.7f, 1f), Shader.TileMode.CLAMP)

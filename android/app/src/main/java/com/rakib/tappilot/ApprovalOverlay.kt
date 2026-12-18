@@ -58,6 +58,7 @@ object ApprovalOverlay {
             TouchShield.attach(s)
             EdgeGlow.attach(s)
             BubbleOverlay.attach(s)
+            ActivityPill.attach(s)
             ModeManager.removeListener(modeListener)
             ModeManager.addListener(modeListener)
         }
@@ -69,6 +70,7 @@ object ApprovalOverlay {
             ModeManager.removeListener(modeListener)
             IslandOverlay.detach()
             CursorOverlay.detach()
+            ActivityPill.detach()
             BubbleOverlay.detach()
             EdgeGlow.detach()
             TouchShield.detach()

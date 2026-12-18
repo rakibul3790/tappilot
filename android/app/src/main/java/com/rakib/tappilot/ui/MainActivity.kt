@@ -50,6 +50,9 @@ import com.rakib.tappilot.PhoneAccessibilityService
 import com.rakib.tappilot.Prefs
 import com.rakib.tappilot.RelayService
 import com.rakib.tappilot.SecureStore
+import com.rakib.tappilot.TaskHistory
+import com.rakib.tappilot.Theme
+import com.rakib.tappilot.ActivityPill
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -85,6 +88,7 @@ class MainActivity : Activity() {
     private lateinit var pal: Palette
 
     private val refresher: () -> Unit = { if (tab == "home" || tab == "activity") render() }
+    private val taskRefresher: () -> Unit = { handler.post { if (tab == "home") render() } }
     private val ticker = object : Runnable {
         override fun run() {
             if (tab == "home" || (tab == "connect" && aiCode != null)) render()
@@ -138,6 +142,7 @@ class MainActivity : Activity() {
         ModeManager.addListener(refresher)
         RelayService.addListener(refresher)
         ActivityLog.addListener(refresher)
+        TaskHistory.addListener(taskRefresher)
         if (SecureStore.hasToken()) RelayService.start(this)
         handler.post(ticker)
         if (tab == "connect" && aiList == null) loadAis()
@@ -148,6 +153,7 @@ class MainActivity : Activity() {
         ModeManager.removeListener(refresher)
         RelayService.removeListener(refresher)
         ActivityLog.removeListener(refresher)
+        TaskHistory.removeListener(taskRefresher)
         handler.removeCallbacks(ticker)
         super.onPause()
     }
@@ -287,31 +293,122 @@ class MainActivity : Activity() {
         if (mode != Mode.OFF) mc.addView(Ui.button(this, "Stop now", "danger") { ModeManager.set(Mode.OFF) }, Ui.lp(this, 10))
         add(mc, 10)
 
-        // Two equal cards side by side.
-        val pair = Ui.row(this)
-        val last = ActivityLog.lastAiUse()
-        val lastText = last?.let {
-            val mins = (System.currentTimeMillis() - it.time) / 60_000
-            if (mins < 1) "just now" else if (mins < 60) "$mins min ago" else "${mins / 60} h ago"
-        } ?: "no commands yet"
-        val start = Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0) }.timeInMillis
-        val today = ActivityLog.all().count { it.ai != null && it.time >= start }
-        pair.addView(statCard("Last AI", last?.ai ?: "None", lastText), LinearLayout.LayoutParams(0, dp(104), 1f).apply { marginEnd = dp(6) })
-        pair.addView(statCard("Today", "$today", if (today == 1) "action" else "actions"), LinearLayout.LayoutParams(0, dp(104), 1f).apply { marginStart = dp(6) })
-        add(pair, 12)
+        // Today: three equal cards (the running task counts too).
+        val today = TaskHistory.today()
+        val now = System.currentTimeMillis()
+        val nTasks = today.size
+        val nSteps = today.sumOf { it.steps }
+        val aiMs = today.sumOf { it.durationMs(now) }
+        val trio = Ui.row(this)
+        trio.addView(statCard("Tasks", "$nTasks", "today"), LinearLayout.LayoutParams(0, dp(100), 1f).apply { marginEnd = dp(5) })
+        trio.addView(statCard("Steps", "$nSteps", "today"), LinearLayout.LayoutParams(0, dp(100), 1f).apply { marginStart = dp(5); marginEnd = dp(5) })
+        trio.addView(statCard("AI time", if (aiMs < 60_000) "${aiMs / 1000}s" else "${aiMs / 60_000}m", "today"),
+            LinearLayout.LayoutParams(0, dp(100), 1f).apply { marginStart = dp(5) })
+        add(trio, 12)
         if (!RelayService.connected) RelayService.lastError?.let { add(Ui.text(this, it, 12.5f, pal.amber).apply { setPadding(dp(2), 0, 0, 0) }, 8) }
 
         permissionCard()?.let { add(it, 12) }
 
-        val log = ActivityLog.all().take(5)
-        add(Ui.label(this, "Recent"), 4)
-        if (log.isEmpty()) add(Ui.text(this, "Nothing yet.", 13.5f, pal.t3).apply { setPadding(dp(4), 0, 0, 0) }, 4)
+        // Which AI did how much today.
+        if (today.isNotEmpty()) {
+            add(Ui.label(this, "By AI today"), 4)
+            val c = Ui.card(this)
+            today.groupBy { it.ai }.entries.sortedByDescending { it.value.size }.forEachIndexed { i, (ai, list) ->
+                if (i > 0) c.addView(Ui.divider(this))
+                val r = Ui.row(this).apply { setPadding(0, dp(8), 0, dp(8)) }
+                r.addView(Ui.text(this, ai, 14f, pal.t1, bold = true).apply { maxLines = 1 },
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                val n = list.size
+                r.addView(Ui.text(this, "$n ${if (n == 1) "task" else "tasks"} · ${TaskHistory.duration(list.sumOf { it.durationMs(now) })}", 12.5f, pal.t2))
+                c.addView(r)
+            }
+            add(c, 6)
+        }
+
+        // Last 7 days.
+        add(Ui.label(this, "Last 7 days"), 4)
+        val chart = Ui.card(this).apply { setPadding(dp(14), dp(14), dp(14), dp(10)) }
+        chart.addView(WeekChart(this, TaskHistory.last7(), pal, Theme.current.islandAccent),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(120)))
+        add(chart, 6)
+
+        // Recent AI tasks.
+        val recent = TaskHistory.recent(5)
+        add(Ui.label(this, "Recent tasks"), 4)
+        if (recent.isEmpty()) add(Ui.text(this, "No AI tasks yet. They show here once an AI works in Control.", 13.5f, pal.t3).apply { setPadding(dp(4), 0, 0, 0) }, 4)
         else {
             val c = Ui.card(this)
-            log.forEachIndexed { i, e -> if (i > 0) c.addView(Ui.divider(this)); c.addView(logRow(e)) }
+            recent.forEachIndexed { i, t -> if (i > 0) c.addView(Ui.divider(this)); c.addView(taskRow(t, now)) }
             add(c, 6)
         }
         content.addView(Ui.spacer(this, 16))
+    }
+
+    private fun taskRow(t: TaskHistory.Task, now: Long): View {
+        val r = Ui.row(this).apply { setPadding(0, dp(8), 0, dp(8)); isClickable = true }
+        val col = Ui.column(this)
+        col.addView(Ui.text(this, TaskHistory.titleOf(t), 14f, pal.t1, bold = true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+        val whenText = if (t.running) "working now" else TaskHistory.ago(t.end, now)
+        col.addView(Ui.text(this, "${t.ai} · $whenText", 12.5f, pal.t2).apply { maxLines = 1 })
+        r.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val (word, color) = when {
+            t.running -> "Running" to pal.acc
+            t.how == "finished" -> "Done" to pal.ok
+            t.how.startsWith("mode") -> "Stopped" to pal.danger
+            else -> "Ended" to pal.t3
+        }
+        r.addView(Ui.text(this, word, 12f, color, bold = true).apply { gravity = Gravity.END; setPadding(dp(8), 0, 0, 0) })
+        r.setOnClickListener { taskDetails(t) }
+        return r
+    }
+
+    private fun taskDetails(t: TaskHistory.Task) {
+        val now = System.currentTimeMillis()
+        val fmt = SimpleDateFormat("d MMM, h:mm a", Locale.getDefault())
+        val how = when {
+            t.running -> "Still running"
+            t.how == "finished" -> "Finished by the AI"
+            t.how.startsWith("mode") -> "Stopped (mode changed to ${t.how.removePrefix("mode ").replaceFirstChar { it.uppercase() }})"
+            t.how == "lost" -> "The app was closed during the task"
+            t.how == "quiet" -> "Ended after no AI steps for a while"
+            else -> "Ended"
+        }
+        val msg = "AI: ${t.ai}\nStarted: ${fmt.format(Date(t.start))}\nTime: ${TaskHistory.duration(t.durationMs(now))}\n" +
+            "Steps: ${t.steps}\n$how\n\nStep-by-step replay comes in a later update."
+        AlertDialog.Builder(this).setTitle(TaskHistory.titleOf(t)).setMessage(msg).setPositiveButton("OK", null).show()
+    }
+
+    /** Seven bars, oldest on the left, today on the right (in the theme colour). */
+    @SuppressLint("ViewConstructor")
+    private class WeekChart(ctx: Context, val counts: IntArray, val pal: Palette, val accent: Int) : View(ctx) {
+        private val d = ctx.resources.displayMetrics.density
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val days: List<String> = (6 downTo 0).map { back ->
+            if (back == 0) "Today" else SimpleDateFormat("EEE", Locale.getDefault()).format(Date(TaskHistory.dayStart(back)))
+        }
+        override fun onDraw(c: Canvas) {
+            val max = (counts.maxOrNull() ?: 0).coerceAtLeast(1)
+            val labelH = 16 * d
+            val numH = 14 * d
+            val slot = width / 7f
+            val barW = (slot * 0.46f).coerceAtMost(22 * d)
+            val top = numH
+            val bottom = height - labelH - 4 * d
+            paint.textAlign = Paint.Align.CENTER
+            for (i in 0 until 7) {
+                val cx = slot * i + slot / 2
+                val h = (bottom - top) * counts[i] / max
+                val r = RectF(cx - barW / 2, bottom - h.coerceAtLeast(3 * d), cx + barW / 2, bottom)
+                paint.color = if (counts[i] == 0) pal.line else if (i == 6) accent else Color.argb(150, Color.red(accent), Color.green(accent), Color.blue(accent))
+                c.drawRoundRect(r, 5 * d, 5 * d, paint)
+                paint.textSize = 10.5f * d
+                if (counts[i] > 0) { paint.color = pal.t2; c.drawText("${counts[i]}", cx, r.top - 3 * d, paint) }
+                paint.color = if (i == 6) pal.t1 else pal.t3
+                paint.isFakeBoldText = i == 6
+                c.drawText(days[i], cx, height - 3 * d, paint)
+                paint.isFakeBoldText = false
+            }
+        }
     }
 
     private fun statCard(cap: String, big: String, small: String): View {
@@ -664,11 +761,30 @@ class MainActivity : Activity() {
         header()
         title("Settings")
 
-        add(Ui.label(this, "Theme"), 4)
+        add(Ui.label(this, "App theme"), 4)
         add(Ui.segmented(this, listOf("system" to "System", "light" to "Light", "dark" to "Dark"), Prefs.theme) { k ->
             Prefs.theme = k
             recreate()
         }, 6)
+
+        add(Ui.label(this, "AI theme"), 4)
+        add(Ui.text(this, "One look for the round button, cursor, screen glow, island and activity text.", 13f, pal.t2).apply { setPadding(dp(2), 0, dp(2), 0) }, 2)
+        val packs = Theme.PACKS
+        for (rowStart in packs.indices step 2) {
+            val r = Ui.row(this)
+            for (k in 0..1) {
+                val lp = LinearLayout.LayoutParams(0, dp(150), 1f).apply { if (k == 0) marginEnd = dp(6) else marginStart = dp(6) }
+                val pk = packs.getOrNull(rowStart + k)
+                if (pk == null) { r.addView(View(this), lp); continue }
+                r.addView(themeCard(pk), lp)
+            }
+            add(r, 6)
+        }
+        if (Prefs.cursorColor != 0 || Prefs.glowColor != 0) {
+            add(Ui.text(this, "Your own cursor or glow colour is on, so it shows instead of the theme's.", 12.5f, pal.t3).apply { setPadding(dp(2), 0, dp(2), 0) }, 4)
+            add(Ui.button(this, "Reset colors to theme", "ghost") { Theme.resetColors(); render() }, 6)
+        }
+        content.addView(Ui.spacer(this, 6))
 
         add(Ui.label(this, "Dynamic Island"), 4)
         val styles = listOf(
@@ -759,6 +875,14 @@ class MainActivity : Activity() {
             Prefs.showCursor = it; render()
         }))
         cc.addView(Ui.divider(this))
+        cc.addView(settingRow("Show activity text", "A short line next to the round button, like \"Opening WhatsApp…\"", Ui.toggle(this, Prefs.activityText) {
+            Prefs.activityText = it; ActivityPill.update(); render()
+        }))
+        cc.addView(Ui.divider(this))
+        cc.addView(settingRow("Touch effects", "Ripple on taps, a filling ring on long press, a line on swipes", Ui.toggle(this, Prefs.touchEffects) {
+            Prefs.touchEffects = it; render()
+        }))
+        cc.addView(Ui.divider(this))
         cc.addView(settingRow("Vibrate on AI taps", "A light tick each time", Ui.toggle(this, Prefs.vibrate) {
             Prefs.vibrate = it; render()
         }))
@@ -767,6 +891,20 @@ class MainActivity : Activity() {
             " · ${Prefs.blockedApps.size} always blocked"
         cc.addView(settingRow("Allowed apps", appsSub, chevron()) { go("apps") })
         add(cc, 12)
+
+        add(Ui.label(this, "History"), 4)
+        val hc = Ui.card(this).apply { setPadding(dp(16), dp(4), dp(16), dp(12)) }
+        val nAll = TaskHistory.all().size
+        hc.addView(settingRow("AI tasks on this phone", "$nAll ${if (nAll == 1) "task" else "tasks"} · kept for 30 days, only on this phone", null))
+        hc.addView(Ui.button(this, "Clear task history", "danger") {
+            AlertDialog.Builder(this)
+                .setTitle("Clear task history?")
+                .setMessage("This removes the AI task list and the Home numbers. It can't be undone.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Clear") { _, _ -> TaskHistory.clear(); render() }
+                .show()
+        }, Ui.lp(this, 4))
+        add(hc, 12)
 
         add(Ui.label(this, "Connection"), 4)
         val conn = Ui.card(this).apply { setPadding(dp(16), dp(4), dp(16), dp(12)) }
@@ -849,7 +987,8 @@ class MainActivity : Activity() {
                 }
                 pt.style = Paint.Style.FILL
                 if (c == 0) {
-                    val wheel = intArrayOf(0xFF8B5CF6.toInt(), 0xFF3B82F6.toInt(), 0xFF2EC4B6.toInt(), 0xFFFF7A59.toInt(), 0xFFEC4899.toInt(), 0xFF8B5CF6.toInt())
+                    val g = Theme.current.glow
+                    val wheel = intArrayOf(g[0], g[1], g[2], g[3], g[4], g[0])
                     pt.shader = android.graphics.SweepGradient(cx, cy, wheel, null)
                     cv.drawCircle(cx, cy, r, pt); pt.shader = null
                 } else { pt.color = c; cv.drawCircle(cx, cy, r, pt) }
@@ -857,8 +996,10 @@ class MainActivity : Activity() {
                 cv.drawCircle(cx, cy, r, pt)
                 if (c == 0) {
                     pt.style = Paint.Style.FILL; pt.color = Color.WHITE; pt.textAlign = Paint.Align.CENTER
-                    pt.textSize = 10 * d; pt.isFakeBoldText = true
-                    cv.drawText("AI", cx, cy + 3.6f * d, pt)
+                    pt.textSize = 9 * d; pt.isFakeBoldText = true
+                    pt.setShadowLayer(2 * d, 0f, 0f, 0x99000000.toInt())
+                    cv.drawText("Auto", cx, cy + 3.2f * d, pt)
+                    pt.clearShadowLayer()
                 }
             }
         }
@@ -997,6 +1138,75 @@ class MainActivity : Activity() {
             c.drawRoundRect(r, 10 * d, 10 * d, fill)
             tp.color = if (CursorOverlay.isLight(col)) 0xFF16161A.toInt() else Color.WHITE
             c.drawText("Claude", r.left + 8 * d, r.top + 14 * d, tp)
+        }
+    }
+
+    private fun themeCard(pk: Theme.Pack): View {
+        val sel = Theme.current.id == pk.id
+        val c = Ui.column(this, 12, 12).apply {
+            background = Ui.bg(this@MainActivity, pal.surf, 16, if (sel) pal.acc else pal.line)
+            if (sel) (background as android.graphics.drawable.GradientDrawable).setStroke(dp(2), pal.acc)
+            setOnClickListener { Theme.choose(pk.id); render() }
+        }
+        c.addView(ThemePreview(this, pk), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(70)))
+        val tr = Ui.row(this).apply { setPadding(0, dp(8), 0, 0) }
+        tr.addView(Ui.text(this, pk.name, 14.5f, pal.t1, bold = true), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        if (pk.id == Theme.GLASS.id) tr.addView(Ui.text(this, "Default", 11f, pal.t3, bold = true))
+        c.addView(tr)
+        c.addView(Ui.text(this, pk.desc, 12f, pal.t2).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+        return c
+    }
+
+    /** Live mini screen for an AI theme: glow, island, round button and cursor. */
+    @SuppressLint("ViewConstructor")
+    private class ThemePreview(ctx: Context, val pk: Theme.Pack) : View(ctx) {
+        private val d = ctx.resources.displayMetrics.density
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val clip = android.graphics.Path()
+        private val t0 = android.os.SystemClock.uptimeMillis()
+        override fun onDraw(c: Canvas) {
+            val w = width.toFloat(); val h = height.toFloat()
+            val r = RectF(0f, 0f, w, h)
+            fill.shader = null
+            fill.color = 0xFF0F0F14.toInt()
+            c.drawRoundRect(r, 12 * d, 12 * d, fill)
+            clip.reset(); clip.addRoundRect(r, 12 * d, 12 * d, android.graphics.Path.Direction.CW)
+            c.save(); c.clipPath(clip)
+            val time = (android.os.SystemClock.uptimeMillis() - t0) / 1000f
+            EdgeGlow.draw(c, w, h, 12 * d, time, 1f, 0, pk)
+            c.restore()
+            // island
+            val iw = 46 * d; val ih = 12 * d
+            fill.color = 0xFF000000.toInt()
+            c.drawRoundRect(RectF(w / 2 - iw / 2, 6 * d, w / 2 + iw / 2, 6 * d + ih), ih / 2, ih / 2, fill)
+            fill.color = pk.islandAccent
+            c.drawCircle(w / 2 + iw / 2 - 7 * d, 6 * d + ih / 2, 2.6f * d, fill)
+            // round button (orb) with shine
+            val ox = w - 22 * d; val oy = h - 22 * d; val orr = 12 * d
+            fill.color = pk.orbInk
+            c.drawCircle(ox, oy, orr, fill)
+            fill.shader = android.graphics.RadialGradient(ox - orr * 0.35f, oy - orr * 0.4f, orr,
+                Color.argb((255 * pk.orbShine).toInt(), 255, 255, 255), Color.TRANSPARENT, android.graphics.Shader.TileMode.CLAMP)
+            c.drawCircle(ox, oy, orr, fill)
+            fill.shader = null
+            fill.color = pk.glow[1]
+            c.drawCircle(ox, oy, 3 * d, fill)
+            // activity pill
+            val pw = 52 * d; val ph = 14 * d
+            val pr = RectF(ox - orr - 4 * d - pw, oy - ph / 2, ox - orr - 4 * d, oy + ph / 2)
+            fill.color = pk.pillBg
+            c.drawRoundRect(pr, ph / 2, ph / 2, fill)
+            fill.color = pk.pillFg; fill.alpha = 190
+            c.drawRoundRect(RectF(pr.left + 9 * d, pr.centerY() - 1.5f * d, pr.right - 8 * d, pr.centerY() + 1.5f * d), 2 * d, 2 * d, fill)
+            fill.alpha = 255
+            // cursor dot with ring
+            val cx = w * 0.34f; val cy = h * 0.56f
+            val col = if (pk.cursor != 0) pk.cursor else 0xFFD97757.toInt()
+            fill.color = col; fill.alpha = 60
+            c.drawCircle(cx, cy, 9 * d, fill)
+            fill.alpha = 255
+            c.drawCircle(cx, cy, 3.5f * d, fill)
+            postInvalidateDelayed(50)
         }
     }
 

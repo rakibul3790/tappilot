@@ -362,7 +362,7 @@ object IslandOverlay {
         private fun modeColor(): Int = when {
             offColor || state == State.STOPPED -> RED
             mode == Mode.VIEW || !aiControl && state == State.WORKING -> AMBER
-            else -> COBALT
+            else -> Theme.current.islandAccent
         }
 
         private fun maxW(): Float = (resources.displayMetrics.widthPixels - px(24f)).coerceAtMost(px(340f))

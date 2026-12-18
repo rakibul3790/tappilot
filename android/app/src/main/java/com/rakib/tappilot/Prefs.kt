@@ -73,6 +73,21 @@ object Prefs {
         get() = sp.getInt("glow_color", 0)
         set(v) = sp.edit().putInt("glow_color", v).apply()
 
+    /** AI look set: "glass" (default), "minimal", "neon", "pastel". */
+    var themePack: String
+        get() = sp.getString("theme_pack", "glass") ?: "glass"
+        set(v) = sp.edit().putString("theme_pack", v).apply()
+
+    /** Small text beside the round button: what the AI is doing now. */
+    var activityText: Boolean
+        get() = sp.getBoolean("activity_text", true)
+        set(v) = sp.edit().putBoolean("activity_text", v).apply()
+
+    /** Ring where the AI taps, line where it swipes or scrolls. */
+    var touchEffects: Boolean
+        get() = sp.getBoolean("touch_fx", true)
+        set(v) = sp.edit().putBoolean("touch_fx", v).apply()
+
     var showCursor: Boolean
         get() = sp.getBoolean("cursor", true)
         set(v) = sp.edit().putBoolean("cursor", v).apply()

@@ -95,7 +95,7 @@ object CursorOverlay {
 
     /** Color for an AI name, following the Settings choice. */
     fun colorFor(ai: String): Int {
-        val c = Prefs.cursorColor
+        val c = chosenColor()
         if (c != 0) return c
         val n = ai.lowercase()
         return when {
@@ -104,6 +104,9 @@ object CursorOverlay {
             else -> 0xFF2B44D6.toInt()
         }
     }
+
+    /** The user's cursor colour, else the AI theme's; 0 = each AI's own colour. */
+    fun chosenColor(): Int = Prefs.cursorColor.takeIf { it != 0 } ?: Theme.current.cursor
 
     /** True for light colors, where white text or a white arrow would be hard to see. */
     fun isLight(c: Int): Boolean =
@@ -135,7 +138,7 @@ object CursorOverlay {
         path.lineTo(x + 5.2f * s, y + 15.6f * s)
         path.lineTo(x, y + 20 * s)
         path.close()
-        val chosen = Prefs.cursorColor
+        val chosen = chosenColor()
         val body = if (chosen == 0) Color.WHITE else chosen
         val edge = if (chosen == 0 || isLight(chosen)) 0xFF16161A.toInt() else Color.WHITE
         fill.color = Color.BLACK; fill.alpha = (60 * alpha).toInt()
@@ -161,10 +164,16 @@ object CursorOverlay {
         if (ms > 0) Thread.sleep(ms + 40)
     }
 
-    /** Ripple where the tap lands. */
-    fun tapped(x: Int, y: Int, long: Boolean = false) {
-        if (!enabled()) return
-        main.post { view?.ripple(x.toFloat(), y.toFloat(), long) }
+    /** Ripple where the tap lands (a filling ring for a long press). Off with Settings > Touch effects. */
+    fun tapped(x: Int, y: Int, long: Boolean = false, holdMs: Long = 600) {
+        if (!enabled() || !Prefs.touchEffects) return
+        main.post { view?.ripple(x.toFloat(), y.toFloat(), long, holdMs) }
+    }
+
+    /** A fading line along a swipe or scroll, from where the finger starts to where it ends. */
+    fun swiped(x1: Int, y1: Int, x2: Int, y2: Int, durMs: Long) {
+        if (!enabled() || !Prefs.touchEffects || svc == null) return
+        main.post { ensure()?.swipeTrail(x1.toFloat(), y1.toFloat(), x2.toFloat(), y2.toFloat(), durMs) }
     }
 
     /** Show the cursor (at its last spot, or the screen middle the first time). It stays while Control is on. */
@@ -192,6 +201,7 @@ object CursorOverlay {
             IslandOverlay.setHiddenForShot(hidden)
             BubbleOverlay.setHiddenForShot(hidden)
             EdgeGlow.setHiddenForShot(hidden)
+            ActivityPill.setHiddenForShot(hidden)
             latch.countDown()
         }
         latch.await(500, TimeUnit.MILLISECONDS)
@@ -215,6 +225,12 @@ object CursorOverlay {
         private var rippleY = 0f
         private var rippleAt = 0L
         private var rippleLong = false
+        private var holdMs = 600L
+        // swipe trail: start, end, when, how long the finger moves
+        private var sw = FloatArray(4)
+        private var swAt = 0L
+        private var swDur = 300L
+        private val swFade = 550L
         private var anim: ValueAnimator? = null
         private var fadeIn: ValueAnimator? = null
         private val born = SystemClock.uptimeMillis()
@@ -285,12 +301,20 @@ object CursorOverlay {
             return ms
         }
 
-        fun ripple(rx: Float, ry: Float, long: Boolean) {
-            rippleX = rx; rippleY = ry; rippleLong = long
+        fun swipeTrail(x1: Float, y1: Float, x2: Float, y2: Float, dur: Long) {
+            sw = floatArrayOf(x1, y1, x2, y2)
+            swDur = dur.coerceIn(120, 1500)
+            swAt = SystemClock.uptimeMillis()
+            appear()
+            invalidate()
+        }
+
+        fun ripple(rx: Float, ry: Float, long: Boolean, hold: Long = 600) {
+            rippleX = rx; rippleY = ry; rippleLong = long; holdMs = hold.coerceIn(300, 3000)
             rippleAt = SystemClock.uptimeMillis()
             appear()
             ValueAnimator.ofFloat(0f, 1f, 0f).apply {
-                duration = if (long) 700 else 260
+                duration = if (long) holdMs.coerceAtMost(900) else 260
                 addUpdateListener { press = it.animatedValue as Float; invalidate() }
                 start()
             }
@@ -322,18 +346,57 @@ object CursorOverlay {
             fill.color = col
             fill.alpha = ((38 + 34 * breath) * a).toInt()
             c.drawCircle(x, y, px(11f) + px(4f) * breath, fill)
-            // ripple
-            val k = now - rippleAt
-            val dur = if (rippleLong) 900f else 550f
-            if (k < dur) {
-                val f = k / dur
+            // swipe / scroll trail: the line grows with the finger, then fades out
+            val sk = now - swAt
+            val swLive = swAt > 0 && sk < swDur + swFade
+            if (swLive) {
+                val grow = (sk.toFloat() / swDur).coerceIn(0f, 1f)
+                val fade = if (sk <= swDur) 1f else 1f - (sk - swDur).toFloat() / swFade
+                val hx = sw[0] + (sw[2] - sw[0]) * grow
+                val hy = sw[1] + (sw[3] - sw[1]) * grow
                 stroke.color = col
-                stroke.strokeWidth = px(3f) * (1f - f) + px(1f)
-                stroke.alpha = (220 * (1f - f) * a).toInt()
-                c.drawCircle(rippleX, rippleY, px(10f) + px(26f) * f, stroke)
+                stroke.strokeWidth = px(10f)
+                stroke.alpha = (40 * fade * a).toInt()
+                c.drawLine(sw[0], sw[1], hx, hy, stroke)
+                stroke.strokeWidth = px(3.5f)
+                stroke.alpha = (190 * fade * a).toInt()
+                c.drawLine(sw[0], sw[1], hx, hy, stroke)
                 fill.color = col
-                fill.alpha = (80 * (1f - f) * a).toInt()
-                c.drawCircle(rippleX, rippleY, px(10f) * (1f - f * 0.5f), fill)
+                fill.alpha = (110 * fade * a).toInt()
+                c.drawCircle(sw[0], sw[1], px(6f), fill)
+                fill.alpha = (230 * fade * a).toInt()
+                c.drawCircle(hx, hy, px(7f), fill)
+            }
+            // tap ripple, or a ring that fills while a long press is held
+            val k = now - rippleAt
+            val dur = if (rippleLong) holdMs + 450f else 550f
+            if (k < dur) {
+                if (rippleLong) {
+                    val hold = holdMs.toFloat()
+                    val fillK = (k / hold).coerceIn(0f, 1f)
+                    val out = if (k <= hold) 0f else (k - hold) / 450f
+                    val ra = (1f - out) * a
+                    stroke.color = col
+                    stroke.strokeWidth = px(2f)
+                    stroke.alpha = (70 * ra).toInt()
+                    c.drawCircle(rippleX, rippleY, px(22f), stroke)
+                    stroke.strokeWidth = px(3.5f)
+                    stroke.alpha = (235 * ra).toInt()
+                    val rr = px(22f)
+                    c.drawArc(RectF(rippleX - rr, rippleY - rr, rippleX + rr, rippleY + rr), -90f, 360f * fillK, false, stroke)
+                    fill.color = col
+                    fill.alpha = (70 * ra).toInt()
+                    c.drawCircle(rippleX, rippleY, px(8f) + px(10f) * out, fill)
+                } else {
+                    val f = k / dur
+                    stroke.color = col
+                    stroke.strokeWidth = px(3f) * (1f - f) + px(1f)
+                    stroke.alpha = (220 * (1f - f) * a).toInt()
+                    c.drawCircle(rippleX, rippleY, px(10f) + px(26f) * f, stroke)
+                    fill.color = col
+                    fill.alpha = (80 * (1f - f) * a).toInt()
+                    c.drawCircle(rippleX, rippleY, px(10f) * (1f - f * 0.5f), fill)
+                }
             }
             // pointer: tip exactly at (x, y)
             drawPointer(c, context, x, y, 1f - 0.14f * press, a, fill, stroke, path)
@@ -349,7 +412,7 @@ object CursorOverlay {
             c.drawRoundRect(r, px(10f), px(10f), fill)
             tp.color = if (isLight(col)) 0xFF16161A.toInt() else Color.WHITE; tp.alpha = (255 * a).toInt()
             c.drawText(ai, r.left + px(8f), r.top + px(14f), tp)
-            if (moving || trail.isNotEmpty() || k < dur || press > 0f) postInvalidateOnAnimation()
+            if (moving || trail.isNotEmpty() || k < dur || press > 0f || swLive) postInvalidateOnAnimation()
             else postInvalidateDelayed(40)   // slow breathing while it waits
         }
     }
