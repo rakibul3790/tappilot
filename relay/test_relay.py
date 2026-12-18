@@ -315,6 +315,36 @@ def test_approval_progress_extends_deadline(srv):
     phone.close()
 
 
+def test_paused_progress_extends_deadline(srv):
+    def handler(m):
+        phone.send({"type": "progress", "id": m["id"], "status": "paused"})
+        def later():
+            time.sleep(4)  # longer than cmd_timeout=3
+            phone.send({"type": "result", "id": m["id"], "ok": False,
+                        "error": {"code": "paused_by_user", "message": "The user paused you."}})
+        threading.Thread(target=later, daemon=True).start()
+        return None
+    phone = FakePhone(srv, pair(srv), handler=handler)
+    key = key_for(phone)
+    res = mcp(srv, key, "tools/call", {"name": "tap", "arguments": {"element_id": "e1"}}).json()["result"]
+    assert res["content"][0]["text"].startswith("paused_by_user")
+    phone.close()
+
+
+def test_finish_task_goes_to_phone(srv):
+    phone = FakePhone(srv, pair(srv), handler=lambda m: {"ok": True, "data": {"finished": True, "returned_to": "Claude"}})
+    key = key_for(phone)
+    tools = {t["name"]: t for t in mcp(srv, key, "tools/list").json()["result"]["tools"]}
+    assert "finish_task" in tools
+    init = mcp(srv, key, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                       "clientInfo": {"name": "t", "version": "1"}}).json()
+    assert "finish_task" in init["result"]["instructions"]
+    res = mcp(srv, key, "tools/call", {"name": "finish_task", "arguments": {"summary": "Sent the message"}}).json()["result"]
+    assert json.loads(res["content"][0]["text"])["returned_to"] == "Claude"
+    assert phone.seen[-1]["tool"] == "finish_task" and phone.seen[-1]["args"]["summary"] == "Sent the message"
+    phone.close()
+
+
 def test_unique_command_ids(srv):
     phone = FakePhone(srv, pair(srv))
     key = key_for(phone)

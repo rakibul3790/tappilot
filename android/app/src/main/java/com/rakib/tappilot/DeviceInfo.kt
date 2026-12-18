@@ -43,6 +43,7 @@ object DeviceInfo {
             .put("app", Config.APP_NAME)
             .put("app_version", Config.VERSION)
             .put("mode", ModeManager.mode.wire)
+            .put("control_state", AiSession.state.wire)
             .put("locked", isLocked(ctx))
             .put("screen_on", screenOn(ctx))
             .put("battery", battery(ctx))

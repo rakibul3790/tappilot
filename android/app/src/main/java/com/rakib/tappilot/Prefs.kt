@@ -22,6 +22,14 @@ object Prefs {
         get() = sp.getInt("auto_off2", 15).let { if (it in Config.AUTO_OFF_CHOICES) it else 15 }
         set(v) = sp.edit().putInt("auto_off2", v).apply()
 
+    /** Where the floating AI button was left (screen px), -1 = default spot. */
+    var bubbleX: Int
+        get() = sp.getInt("bubble_x", -1)
+        set(v) = sp.edit().putInt("bubble_x", v).apply()
+    var bubbleY: Int
+        get() = sp.getInt("bubble_y", -1)
+        set(v) = sp.edit().putInt("bubble_y", v).apply()
+
     /** "system", "light" or "dark". */
     var theme: String
         get() = sp.getString("theme", "system") ?: "system"

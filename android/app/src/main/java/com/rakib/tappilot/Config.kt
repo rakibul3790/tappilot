@@ -48,7 +48,16 @@ object Config {
     /** Enter in these fields is a search, not a send. */
     val SEARCH_FIELD_WORDS = listOf("search", "url", "address", "query", "find", "খুঁজ")
 
-    val AUTO_OFF_CHOICES = listOf(5, 15, 30, 60) // minutes
+    /** Minutes; 0 = never. */
+    val AUTO_OFF_CHOICES = listOf(5, 15, 30, 60, 120, 240, 0)
+
+    /** AI task (bubble + touch shield): ends by itself after this long without a command. */
+    const val SESSION_IDLE_MS = 120_000L
+    /** A pause or "Take control" this long without anything happening ends the task. */
+    const val SESSION_PAUSE_MAX_MS = 5 * 60_000L
+    const val SESSION_USER_MAX_MS = 10 * 60_000L
+    /** How long one AI command waits while paused / user has control before it answers "paused". */
+    const val PAUSE_WAIT_MS = 50_000L
 
     /** Always reachable with "Only apps I pick" so the AI can move around (status bar, keyboard). */
     val ALWAYS_REACHABLE = listOf("com.android.systemui", "com.samsung.android.honeyboard", "com.google.android.inputmethod.latin")

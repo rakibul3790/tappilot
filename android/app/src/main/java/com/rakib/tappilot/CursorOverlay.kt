@@ -190,6 +190,7 @@ object CursorOverlay {
         main.post {
             view?.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
             IslandOverlay.setHiddenForShot(hidden)
+            BubbleOverlay.setHiddenForShot(hidden)
             latch.countDown()
         }
         latch.await(500, TimeUnit.MILLISECONDS)

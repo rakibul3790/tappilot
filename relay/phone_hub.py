@@ -111,6 +111,10 @@ class PhoneHub:
             if entry and msg.get("status") == "awaiting_approval":
                 loop = asyncio.get_running_loop()
                 entry.deadline = max(entry.deadline, loop.time() + self.settings.approval_timeout + 5)
+            elif entry and msg.get("status") == "paused":
+                # the user paused the AI or took control; the phone pings every few seconds
+                loop = asyncio.get_running_loop()
+                entry.deadline = max(entry.deadline, loop.time() + 20)
         elif kind == "state":
             self.state = {k: v for k, v in msg.items() if k != "type"}
         elif kind == "approve_ai_result":

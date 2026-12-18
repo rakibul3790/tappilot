@@ -52,8 +52,20 @@ object IslandOverlay {
     private val collapse = Runnable { if (view?.state in setOf(State.WORKING, State.PEEK, State.DONE)) go(State.SMALL) }
     private val hide = Runnable { if (ModeManager.mode == Mode.OFF) go(State.HIDDEN) }
 
+    /** Island taps keep working when the touch shield is on top of it. */
+    private val shieldTarget = object : TouchShield.Target {
+        override fun screenRect(): android.graphics.Rect? {
+            val v = view ?: return null
+            val p = lp ?: return null
+            if (v.visibility != View.VISIBLE || v.state == State.HIDDEN) return null
+            return android.graphics.Rect(p.x, p.y, p.x + p.width, p.y + p.height)
+        }
+        override fun deliver(e: MotionEvent) { view?.dispatchTouchEvent(e) }
+    }
+
     fun attach(s: PhoneAccessibilityService) {
         svc = s
+        TouchShield.addTarget(shieldTarget)
         onMode()
     }
 
@@ -252,6 +264,8 @@ object IslandOverlay {
     }
 
     private fun passMain(on: Boolean) {
+        TouchShield.passMain(on)
+        BubbleOverlay.passMain(on)
         val v = view ?: return
         val p = lp ?: return
         p.flags = if (on) p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE

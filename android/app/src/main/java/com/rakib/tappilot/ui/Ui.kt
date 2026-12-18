@@ -206,7 +206,7 @@ object Ui {
 
     /** Segmented choice. The selected item is filled with [selColor]. */
     fun segmented(ctx: Context, items: List<Pair<String, String>>, selected: String, selColor: (String) -> Int = { p.ink },
-                  onPick: (String) -> Unit): LinearLayout {
+                  textSize: Float = 13.5f, onPick: (String) -> Unit): LinearLayout {
         val seg = row(ctx).apply {
             background = bg(ctx, CARD, 14, LINE)
             setPadding(dp(ctx, 4), dp(ctx, 4), dp(ctx, 4), dp(ctx, 4))
@@ -215,7 +215,7 @@ object Ui {
             val sel = key == selected
             val fill = selColor(key)
             val fg = if (!sel) T2 else if (fill == p.ink) p.onInk else 0xFFFFFFFF.toInt()
-            val t = text(ctx, label, 13.5f, fg, bold = sel).apply {
+            val t = text(ctx, label, textSize, fg, bold = sel).apply {
                 gravity = Gravity.CENTER
                 setPadding(0, dp(ctx, 10), 0, dp(ctx, 10))
                 if (sel) background = bg(ctx, fill, 10)

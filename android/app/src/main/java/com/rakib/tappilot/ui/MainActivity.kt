@@ -358,6 +358,7 @@ class MainActivity : Activity() {
     }
 
     private fun accessibilityOn() = PhoneAccessibilityService.instance != null
+    private fun autoOffLabel(m: Int) = when { m == 0 -> "Never"; m < 60 -> "${m}m"; else -> "${m / 60}h" }
     private fun accessibilityStuck() = !accessibilityOn() && A11yHealth.enabledInSettings(this)
     private fun notificationsOn() = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
     private fun batteryOk() = getSystemService(PowerManager::class.java)!!.isIgnoringBatteryOptimizations(packageName)
@@ -731,7 +732,7 @@ class MainActivity : Activity() {
 
         add(Ui.label(this, "Control"), 4)
         add(Ui.text(this, "Turns off by itself after", 13.5f, pal.t2).apply { setPadding(dp(2), 0, 0, 0) }, 2)
-        add(Ui.segmented(this, Config.AUTO_OFF_CHOICES.map { "$it" to "$it min" }, "${Prefs.autoOffMinutes}") { k ->
+        add(Ui.segmented(this, Config.AUTO_OFF_CHOICES.map { "$it" to autoOffLabel(it) }, "${Prefs.autoOffMinutes}", textSize = 12.5f) { k ->
             Prefs.autoOffMinutes = k.toInt()
             if (ModeManager.mode != Mode.OFF) ModeManager.set(ModeManager.mode, "timer changed")
             render()

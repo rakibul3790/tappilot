@@ -83,6 +83,12 @@ TOOLS = [
      "inputSchema": _view({"text": {"type": "string"}, "timeout_s": {"type": "integer", "minimum": 1, "maximum": 30},
                            "gone": {"type": "boolean"}}, ["text"]),
      "annotations": {"readOnlyHint": True}},
+    {"name": "finish_task", "tier": "view",
+     "description": "Call this once, when the user's whole task is done. The phone goes back to the AI app the user "
+                    "started from, hides the AI button and gives the screen back to the user. A new command later starts a new task.",
+     "inputSchema": _view({"summary": {"type": "string", "maxLength": 200,
+                                       "description": "One short plain line of what was done, shown on the phone."},
+                           "intent": _INTENT})},
 ]
 TOOL_BY_NAME = {t["name"]: t for t in TOOLS}
 
@@ -93,7 +99,11 @@ INSTRUCTIONS = (
     "Set important=true for anything that sends, posts, deletes, installs, changes settings, shares or pays; "
     "the user approves those on the phone and may deny. Fill intent and next_step in plain words; the phone shows them. "
     "Never try to read or enter passwords, PINs, OTPs or "
-    "banking details; those are blocked. If the phone is offline, locked or in Off/View mode, tell the user."
+    "banking details; those are blocked. If the phone is offline, locked or in Off/View mode, tell the user. "
+    "The user can pause you or take control from a round button on the phone. If a step returns paused_by_user or "
+    "user_has_control, wait a little and check device_status; go on when control_state is \"ai\". "
+    "screen_changed_by_user means the user handed the phone back: read the screen again and go on from what you see. "
+    "When the whole task is done, call finish_task."
 )
 
 

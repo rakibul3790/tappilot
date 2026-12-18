@@ -18,7 +18,7 @@ object CommandExecutor {
     private val cancelled: MutableSet<String> = Collections.synchronizedSet(HashSet())
 
     private val VIEW_TOOLS = setOf("device_status", "screenshot", "get_screen", "list_apps", "wait_for_text")
-    private val ALL_TOOLS = VIEW_TOOLS + setOf("tap", "tap_text", "long_press", "swipe", "scroll", "type_text", "press_key", "open_app", "open_url")
+    private val ALL_TOOLS = VIEW_TOOLS + setOf("tap", "tap_text", "long_press", "swipe", "scroll", "type_text", "press_key", "open_app", "open_url", "finish_task")
 
     fun submit(msg: JSONObject) {
         val id = msg.optString("id")
@@ -133,9 +133,16 @@ object CommandExecutor {
         val health = A11yHealth.ensure(app)
         if (!health.usable) throw A11yHealth.error(health)
         val svc = PhoneAccessibilityService.instance ?: throw A11yHealth.error(A11yHealth.probe(app))
+        // Task done: back to the app the task came from, screen given back to the user.
+        if (tool == "finish_task") return Out(AiSession.finish(svc, args.optString("summary").trim()))
         if (tool !in VIEW_TOOLS && mode != Mode.CONTROL) throw CmdError("view_only", "The phone is in View only mode. Ask the user to switch Control on.")
         val aiControl = Prefs.aiMode(aiId) != "view"
         if (tool !in VIEW_TOOLS && !aiControl) throw CmdError("view_only", "This AI is set to View only on the phone. Ask the user to change it in the app.")
+        // Control: the task gets its floating button and the touch shield; wait while paused / user has control.
+        if (mode == Mode.CONTROL && aiControl) {
+            AiSession.commandStarting(svc, ai)
+            AiSession.awaitGo(id, { cancelled.contains(id) }, tool !in VIEW_TOOLS)
+        }
         if (DeviceInfo.isLocked(app)) throw CmdError("phone_locked", "The phone is locked. Ask the user to unlock it.")
         if (ApprovalOverlay.busy) throw CmdError("busy", "A popup is waiting for the user on the phone. Try again shortly.")
 
@@ -175,9 +182,10 @@ object CommandExecutor {
                 } finally {
                     CursorOverlay.setHiddenForShot(false)
                 }
+                AiSession.screenRead()
                 Out(shot.info, shot.b64)
             }
-            "get_screen" -> Out(ScreenReader.read(svc, args.optBoolean("include_all", false)))
+            "get_screen" -> Out(ScreenReader.read(svc, args.optBoolean("include_all", false))).also { AiSession.screenRead() }
             "list_apps" -> Out(Actions.listApps(svc))
             "wait_for_text" -> Out(Actions.waitForText(svc, args) { cancelled.contains(id) || ModeManager.mode == Mode.OFF })
             "tap" -> Out(Actions.tap(svc, args))
