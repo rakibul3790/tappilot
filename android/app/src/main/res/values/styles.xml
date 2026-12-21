@@ -1,0 +1,8 @@
+<resources>
+    <style name="TapPilotStart" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:windowBackground">#FFFAF6</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>

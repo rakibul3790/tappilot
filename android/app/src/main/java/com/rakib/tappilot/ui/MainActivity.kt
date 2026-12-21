@@ -156,6 +156,7 @@ class MainActivity : Activity() {
             setPadding(dp(8), dp(6), dp(8), dp(6))
         }
         root.addView(nav, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        root.isForceDarkAllowed = false
         setContentView(root)
         // Only after setContentView: before that the window has no decor view and this crashes on Android 15.
         val light = if (pal.dark) 0 else WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
@@ -393,7 +394,7 @@ class MainActivity : Activity() {
             "settings" -> {
                 title("Settings","Try the app’s appearance. Demo mode cannot control your phone.")
                 add(Ui.label(this,"App theme"))
-                add(Ui.segmented(this,listOf("system" to "System","light" to "Light","dark" to "Dark"),Prefs.theme){ key ->
+                add(Ui.segmented(this,listOf("light" to "Light","dark" to "Dark"),Prefs.theme){ key ->
                     Prefs.theme=key
                     recreate()
                 })
@@ -926,7 +927,7 @@ class MainActivity : Activity() {
         title("Settings")
 
         add(Ui.label(this, "App theme"), 4)
-        add(Ui.segmented(this, listOf("system" to "System", "light" to "Light", "dark" to "Dark"), Prefs.theme) { k ->
+        add(Ui.segmented(this, listOf("light" to "Light", "dark" to "Dark"), Prefs.theme) { k ->
             Prefs.theme = k
             recreate()
         }, 6)

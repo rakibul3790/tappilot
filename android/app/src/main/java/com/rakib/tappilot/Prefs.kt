@@ -30,9 +30,9 @@ object Prefs {
         get() = sp.getInt("bubble_y", -1)
         set(v) = sp.edit().putInt("bubble_y", v).apply()
 
-    /** "system", "light" or "dark". */
+    /** Legacy system preferences default to light. */
     var theme: String
-        get() = sp.getString("theme", "system") ?: "system"
+        get() = if (sp.getString("theme", "light") == "dark") "dark" else "light"
         set(v) = sp.edit().putString("theme", v).apply()
 
     /** Dynamic Island style 1..7 (1 = Classic, the default). */

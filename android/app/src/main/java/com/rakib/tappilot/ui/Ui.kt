@@ -2,7 +2,6 @@ package com.rakib.tappilot.ui
 
 import android.content.Context
 import android.content.res.ColorStateList
-import android.content.res.Configuration
 import android.graphics.Typeface
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -55,13 +54,9 @@ object Ui {
     var p: Palette = LIGHT
         private set
 
-    /** Picks light or dark from the Theme setting (System follows the phone). */
+    /** Use only the explicit in-app appearance. */
     fun resolve(ctx: Context): Palette {
-        val dark = when (Prefs.theme) {
-            "dark" -> true
-            "light" -> false
-            else -> (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-        }
+        val dark = Prefs.theme == "dark"
         p = if (dark) DARK else LIGHT
         return p
     }
