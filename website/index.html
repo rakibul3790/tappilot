@@ -176,8 +176,18 @@ let openDialog=null;document.querySelectorAll('[data-dialog]').forEach(a=>a.addE
 const pair=document.getElementById('pair-demo');let paired=false;pair.addEventListener('click',()=>{paired=!paired;document.getElementById('pair-icon').textContent=paired?'✓':'↔';document.getElementById('pair-title').textContent=paired?'Connection preview':'Pair your device';document.getElementById('pair-desc').textContent=paired?'Illustration only — no device was connected.':'Try the connection preview.';pair.textContent=paired?'Replay preview':'Preview pairing'});
 const stars=[...document.querySelectorAll('[data-stars]')],key='tappilot-stars-v1',refresh=180000;let lastAttempt=0,lastValue=null,inflight=false,retryAfter=0;
 function showStars(n,stale=false){lastValue=n;for(const el of stars){el.textContent=new Intl.NumberFormat('en').format(n);el.title=stale?'Last known GitHub star count':'GitHub star count (last fetched)';el.dataset.state=stale?'cached':'live'}}
+// GitHub snapshot verified 2026-12-21. Prefer cached and fresh results.
+showStars(0,true);
 try{const c=JSON.parse(localStorage.getItem(key)||'null');if(c&&Number.isSafeInteger(c.n)&&c.n>=0){showStars(c.n,true);if(Date.now()-c.t<refresh)lastAttempt=c.t}}catch(e){}
-async function loadStars(){const now=Date.now();if(inflight||document.hidden||now<retryAfter||now-lastAttempt<refresh)return;lastAttempt=now;inflight=true;const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),10000);try{const r=await fetch('https://api.github.com/repos/rakibul3790/tappilot',{headers:{Accept:'application/vnd.github+json'},signal:controller.signal,cache:'no-cache'});if(r.status===403||r.status===429){const reset=Number(r.headers.get('x-ratelimit-reset'))*1000;retryAfter=Math.max(Date.now()+600000,Number.isFinite(reset)?reset:0)}if(!r.ok)throw Error('GitHub unavailable');const data=await r.json();if(!Number.isSafeInteger(data.stargazers_count)||data.stargazers_count<0)throw Error('Invalid count');showStars(data.stargazers_count);try{localStorage.setItem(key,JSON.stringify({n:data.stargazers_count,t:Date.now()}))}catch(e){}}catch(e){if(lastValue!==null)showStars(lastValue,true);else stars.forEach(el=>{el.textContent='—';el.title='Star count unavailable; open GitHub';el.dataset.state='unavailable'})}finally{clearTimeout(timeout);inflight=false}}
+async function loadStars(){const now=Date.now();if(inflight||document.hidden||now<retryAfter||now-lastAttempt<refresh)return;lastAttempt=now;inflight=true;const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),10000);try{const r=await fetch('https://api.github.com/repos/rakibul3790/tappilot',{headers:{Accept:'application/vnd.github+json'},signal:controller.signal,cache:'default'});if(r.status===403||r.status===429){const reset=Number(r.headers.get('x-ratelimit-reset'))*1000;retryAfter=Math.max(Date.now()+600000,Number.isFinite(reset)?reset:0)}if(!r.ok)throw Error('GitHub unavailable');const data=await r.json();if(!Number.isSafeInteger(data.stargazers_count)||data.stargazers_count<0)throw Error('Invalid count');showStars(data.stargazers_count);try{localStorage.setItem(key,JSON.stringify({n:data.stargazers_count,t:Date.now()}))}catch(e){}}catch(e){showStars(lastValue,true);
+try{
+ const backup=await fetch('https://img.shields.io/github/stars/rakibul3790/tappilot.json?style=flat',{referrerPolicy:'no-referrer',signal:AbortSignal.timeout(6000)});
+ if(!backup.ok)return;
+ const value=(await backup.json()).message;
+ if(!/^\d+$/.test(value)||!Number.isSafeInteger(Number(value)))return;
+ showStars(Number(value),true);
+ localStorage.setItem(key,JSON.stringify({n:Number(value),t:Date.now()}));
+}catch{}}finally{clearTimeout(timeout);inflight=false}}
 loadStars();setInterval(loadStars,refresh);document.addEventListener('visibilitychange',()=>{if(!document.hidden)loadStars()});window.addEventListener('focus',loadStars);
 })();
 </script>
