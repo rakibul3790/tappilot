@@ -56,3 +56,7 @@ The static website is in ../website. It can be deployed separately with Cloudfla
 - Load test against the free plan; monitor request, CPU, storage and DO active duration. Set beta admission limits and abuse protections before increasing invitations.
 - Audit repository history, signing setup and any secrets. Select an open-source license with the owner. Confirm privacy policy and release notes.
 - Only with owner authorization: merge, publish the APK, publish the website and open registration.
+
+## Cloudflare dashboard build settings
+
+For the separate `tappilot-beta` Worker, connect only this repository, set the production branch to `development/cloudflare-beta`, set the root directory to `cloudflare`, use `npx wrangler deploy` as the deploy command, and disable preview builds. The main branch and current VPS remain unchanged. The Worker must remain invite-only; do not publish an APK, website, or open signup during this test.
