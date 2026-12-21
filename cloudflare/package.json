@@ -1,6 +1,13 @@
 {
-  "name":"tappilot-cloud-beta",
-  "private":true,
-  "type":"module",
-  "scripts":{"test":"node --test test/*.test.mjs","dev":"wrangler dev","deploy":"wrangler deploy"}
+  "name": "tappilot-cloud-beta",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "jose": "6.3.1"
+  }
 }

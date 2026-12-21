@@ -70,6 +70,9 @@ class MainActivity : Activity() {
 
     companion object {
         // Main-thread only. A rotation must not submit the same invitation twice.
+        private const val CLOUD="https://tappilot-cloud.rakibislam.com"
+        private var pendingLogin:Pair<String,String>? =null
+        private val cloudClient by lazy { OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).callTimeout(12,TimeUnit.SECONDS).build() }
         private var pairing = false
         private var pairingResult: ((String?) -> Unit)? = null
         private const val REQ_CURSOR = 41
@@ -86,6 +89,10 @@ class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private var pairingButton: TextView? = null
     private var pairingMessage: TextView? = null
+    private var demo = false
+    private var demoMode = Mode.VIEW
+    private var demoEnd = 0L
+    private var modeRequest = 0L
     private var pairingVisible = false
     private var listRevision = 0L
     private var unpairing = false
@@ -111,8 +118,9 @@ class MainActivity : Activity() {
     private val taskRefresher: () -> Unit = { handler.post { if (tab == "home") render() } }
     private val ticker = object : Runnable {
         override fun run() {
-            if (!pairingVisible && (tab == "home" || (tab == "connect" && aiCode != null))) render()
-            handler.postDelayed(this, if (tab == "connect") 1000L else 15_000L)
+            if (demo && demoMode != Mode.OFF && android.os.SystemClock.elapsedRealtime() >= demoEnd) { demoMode=Mode.OFF; render() }
+            if (!demo && !pairingVisible && (tab == "home" || (tab == "connect" && aiCode != null))) render()
+            handler.postDelayed(this, if (demo || tab == "connect") 1000L else 15_000L)
         }
     }
 
@@ -122,6 +130,10 @@ class MainActivity : Activity() {
         pal = Ui.resolve(this)
         setTheme(if (pal.dark) android.R.style.Theme_DeviceDefault_NoActionBar else android.R.style.Theme_DeviceDefault_Light_NoActionBar)
         super.onCreate(savedInstanceState)
+        setup=savedInstanceState?.getString("setup") ?: "welcome"
+        demo = savedInstanceState?.getBoolean("demo") == true
+        demoEnd = savedInstanceState?.getLong("demoEnd") ?: 0L
+        demoMode = Mode.values().getOrNull(savedInstanceState?.getInt("demoMode") ?: 1) ?: Mode.OFF
         tab = savedInstanceState?.getString("tab") ?: intent?.getStringExtra("tab") ?: "home"
         window.statusBarColor = pal.bg
         window.navigationBarColor = pal.surf
@@ -153,11 +165,16 @@ class MainActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putString("setup",setup)
         outState.putString("tab", tab)
+        outState.putBoolean("demo",demo)
+        outState.putLong("demoEnd",demoEnd)
+        outState.putInt("demoMode",demoMode.ordinal)
     }
 
     override fun onResume() {
         super.onResume()
+        finishLogin(intent)
         if (Ui.resolve(this).dark != pal.dark) { recreate(); return }
         pairingResult = { error ->
             if (error == null) {
@@ -181,6 +198,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        modeRequest++
         pairingResult = null
         ModeManager.removeListener(refresher)
         RelayService.removeListener(linkRefresher)
@@ -192,6 +210,8 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (demo) { exitPreview(); return }
+        if(pairingVisible && setup!="welcome"){ choose("welcome");return }
         if (tab == "apps") { go("settings"); return }
         @Suppress("DEPRECATION")
         super.onBackPressed()
@@ -201,9 +221,16 @@ class MainActivity : Activity() {
     private fun render() {
         if (isFinishing || isDestroyed) return
         val paired = SecureStore.hasToken()
-        if (!paired && pairingVisible) return
+        if (paired) { demo = false; setup="welcome";pendingLogin=null }
+        if (!paired && !demo && pairingVisible) return
         content.removeAllViews()
-        pairingVisible = !paired
+        pairingVisible = !paired && !demo
+        if (demo) {
+            nav.visibility = View.VISIBLE
+            buildNav()
+            previewScreen()
+            return
+        }
         if (!paired) {
             aiCode = null
             aiCodeUntil = 0L
@@ -232,9 +259,12 @@ class MainActivity : Activity() {
         tab = t
         handler.removeCallbacks(ticker)
         handler.postDelayed(ticker, 1000L)
-        if (t == "connect") loadAis()
+        if (!demo && t == "connect") loadAis()
         scroll.scrollTo(0, 0)
         render()
+        content.alpha = .55f
+        content.translationY = dp(9).toFloat()
+        content.animate().alpha(1f).translationY(0f).setDuration(260).start()
     }
 
     private fun buildNav() {
@@ -277,14 +307,13 @@ class MainActivity : Activity() {
         }
         chip.addView(View(this).apply { background = Ui.bg(this@MainActivity, if (online) pal.ok else pal.amber, 4) },
             LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(6) })
-        chip.addView(Ui.text(this, if (online) "Connected" else "Offline", 12.5f, if (online) pal.ok else pal.amber, bold = true))
+        chip.addView(Ui.text(this, if (demo) "Demo" else if (online) "Connected" else "Offline", 12.5f, if (online) pal.ok else pal.amber, bold = true))
         r.addView(chip)
         content.addView(r)
     }
 
     private fun title(s: String, sub: String? = null) {
-        content.addView(Ui.text(this, s, 26f, pal.t1, bold = true).apply { setPadding(dp(2), dp(14), 0, 0) })
-        if (sub != null) content.addView(Ui.text(this, sub, 13.5f, pal.t2).apply { setPadding(dp(2), dp(4), 0, dp(4)) })
+        add(CompanionPanel.banner(this,s,sub, s == "Welcome to TapPilot"),12)
     }
 
     private fun add(v: View, top: Int = 12) = content.addView(v, Ui.lp(this, top))
@@ -312,33 +341,75 @@ class MainActivity : Activity() {
     private fun chevron(): View = Ui.text(this, "›", 22f, pal.t3)
 
     // ---------------- Home ----------------
+    private fun dashboard(mode: Mode) {
+        val name = when (mode) { Mode.OFF -> "No device access"; Mode.VIEW -> "View only"; Mode.CONTROL -> "Control enabled" }
+        add(CompanionPanel.banner(this,"AI Assistant",name,true))
+        add(GlassDial(this,mode,demo,demoEnd),0)
+        content.getChildAt(content.childCount-1).layoutParams.height = dp(152)
+        if (mode != Mode.OFF) add(Ui.button(this,"Stop now","primary") { selectAccess(Mode.OFF) },4)
+        add(Ui.text(this,"Device access",19f,pal.t1,true),18)
+        Mode.values().forEach { m ->
+            add(CompanionPanel.modeRow(this,m,m==mode) { selectAccess(m) },9)
+        }
+    }
+
+    private fun selectAccess(m: Mode) {
+        if (!demo) { chooseMode(m); return }
+        demoMode=m
+        demoEnd=android.os.SystemClock.elapsedRealtime()+900000L
+        render()
+    }
+
+    private fun exitPreview() {
+        demo=false
+        tab="home"
+        scroll.scrollTo(0,0)
+        render()
+    }
+
+    private fun previewScreen() {
+        header()
+        add(Ui.button(this,"Exit demo  ·  Pair this phone","ghost") { exitPreview() },8)
+        when(tab) {
+            "connect" -> {
+                title("Connect an AI","Preview only. Pair your phone to get a sign-in code.")
+                listOf("1   Add the MCP address","2   Get a one-time code","3   Approve the request").forEach {
+                    val c=Ui.card(this);c.addView(Ui.text(this,it,16f,pal.t1,true));add(c)
+                }
+            }
+            "activity" -> {
+                title("Activity","Sample history only. No device actions have been performed.")
+                val c=Ui.card(this)
+                c.addView(Ui.text(this,"Last 7 days",16f,pal.t1,true))
+                c.addView(WeekChart(this,intArrayOf(3,7,2,4,6,2,5),pal,pal.acc),LinearLayout.LayoutParams(-1,dp(135)))
+                add(c)
+                for (item in listOf("Read calendar","Opened Maps")) {
+                    val row=Ui.card(this)
+                    row.addView(Ui.text(this,item,15f,pal.t1,true))
+                    row.addView(Ui.text(this,"Sample task",13f,pal.t2))
+                    add(row)
+                }
+            }
+            "settings" -> {
+                title("Settings","Try the app’s appearance. Demo mode cannot control your phone.")
+                add(Ui.label(this,"App theme"))
+                add(Ui.segmented(this,listOf("system" to "System","light" to "Light","dark" to "Dark"),Prefs.theme){ key ->
+                    Prefs.theme=key
+                    recreate()
+                })
+                add(Ui.text(this,"TapPilot · "+Config.VERSION,14f,pal.t2))
+            }
+            else -> {
+                if (android.os.SystemClock.elapsedRealtime() >= demoEnd) demoMode=Mode.OFF
+                dashboard(demoMode)
+            }
+        }
+        add(Ui.spacer(this,16))
+    }
+
     private fun homeScreen() {
         header()
-        val mode = ModeManager.mode
-        val mc = Ui.card(this).apply { setPadding(dp(18), dp(18), dp(18), dp(16)) }
-        val top = Ui.row(this)
-        top.addView(Ui.caps(this, "Mode"), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        ModeManager.remainingMs().takeIf { it > 0 }?.let { remaining ->
-            val left = (remaining + 59_999L) / 60_000L
-            top.addView(Ui.text(this, "Turns off in $left min", 12.5f, pal.t2))
-        }
-        mc.addView(top)
-        val word = when (mode) { Mode.OFF -> "Off"; Mode.VIEW -> "View only"; Mode.CONTROL -> "Control" }
-        mc.addView(Ui.text(this, word, 34f, if (mode == Mode.OFF) pal.t1 else modeColor(mode), bold = true).apply {
-            setPadding(0, dp(6), 0, 0)
-        })
-        val explain = when (mode) {
-            Mode.OFF -> "AI can't see or do anything."
-            Mode.VIEW -> "AI can see the screen but can't tap or type."
-            Mode.CONTROL -> "AI can tap and type. Important actions ask you first."
-        }
-        mc.addView(Ui.text(this, explain, 13.5f, pal.t2).apply { setPadding(0, dp(2), 0, 0) })
-        val seg = Ui.segmented(this, listOf("off" to "Off", "view" to "View only", "control" to "Control"), mode.wire,
-            { k -> modeColor(Mode.values().first { it.wire == k }) }) { k -> chooseMode(Mode.values().first { it.wire == k }) }
-        mc.addView(seg, Ui.lp(this, 16))
-        if (mode != Mode.OFF) mc.addView(Ui.button(this, "Stop now", "danger") { ModeManager.set(Mode.OFF) }, Ui.lp(this, 10))
-        add(mc, 10)
-
+        dashboard(ModeManager.mode)
         // Today: three equal cards (the running task counts too).
         val today = TaskHistory.today()
         val now = System.currentTimeMillis()
@@ -466,6 +537,7 @@ class MainActivity : Activity() {
     }
 
     private fun chooseMode(m: Mode) {
+        val ticket = ++modeRequest
         if (m == Mode.OFF) { ModeManager.set(m); return }
         if (!A11yHealth.enabledInSettings(this)) {
             toast("Turn on the Accessibility service first")
@@ -476,6 +548,7 @@ class MainActivity : Activity() {
         Thread {
             val p = A11yHealth.ensure(applicationContext)
             runOnUiThread {
+                if (ticket != modeRequest || isDestroyed || isFinishing || !SecureStore.hasToken()) return@runOnUiThread
                 if (p.usable) {
                     ModeManager.set(m)
                 } else {
@@ -1038,6 +1111,7 @@ class MainActivity : Activity() {
         add(Ui.label(this, "Connection"), 4)
         val conn = Ui.card(this).apply { setPadding(dp(16), dp(4), dp(16), dp(12)) }
         conn.addView(settingRow("Relay server", host(Prefs.relayUrl), null))
+        if(Prefs.relayUrl.startsWith("$CLOUD/d/")) conn.addView(Ui.button(this,"Manage Cloud account","ghost"){browse("$CLOUD/account")})
         conn.addView(Ui.button(this, "Reconnect now", "ghost") { RelayService.start(this, reconnect = true) }, Ui.lp(this, 4))
         conn.addView(Ui.button(this, "Accessibility settings", "ghost") { openAccessibility() }, Ui.lp(this, 8))
         conn.addView(Ui.button(this, "Unpair this phone", "danger") { unpairDialog() }, Ui.lp(this, 8))
@@ -1590,21 +1664,118 @@ class MainActivity : Activity() {
     }
 
     // ---------------- Pairing ----------------
+    private var setup = "welcome"
+    private fun choose(next:String) {
+        if(pairing)return
+        pendingLogin=null
+        setup=next
+        pairingVisible=false
+        pairingButton=null
+        pairingMessage=null
+        scroll.scrollTo(0,0)
+        render()
+    }
+    private fun browse(url:String) {
+        try { startActivity(Intent(Intent.ACTION_VIEW,android.net.Uri.parse(url))) }
+        catch(_:Exception){ toast("Open a browser to continue.") }
+    }
+    private fun randomKey()=ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }.joinToString(""){"%02x".format(it)}
+    private fun signIn(message:TextView) {
+        if(pairing)return
+        val verifier=randomKey()
+        val state=randomKey()
+        val challenge=android.util.Base64.encodeToString(java.security.MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray()),11)
+        pendingLogin=state to verifier
+        message.text="Checking Cloud availability…"
+        Thread {
+            val ready=runCatching {
+                cloudClient.newCall(Request.Builder().url("$CLOUD/app/status").build()).execute().use {
+                    it.isSuccessful && JSONObject(it.body!!.string()).getBoolean("ready")
+                }
+            }.getOrDefault(false)
+            runOnUiThread {
+                if(!isDestroyed && !isFinishing && pendingLogin?.first==state && setup=="cloud"){
+                    if(ready){
+                        message.text="Approve sign-in in your browser, then tap Return to TapPilot."
+                        browse("$CLOUD/account/login?challenge=$challenge&state=$state")
+                    } else {
+                        pendingLogin=null
+                        message.text="Cloud is unavailable. Try again later, use your own relay or explore the offline preview."
+                    }
+                }
+            }
+        }.start()
+    }
+    override fun onNewIntent(intent:Intent) {
+        super.onNewIntent(intent)
+        finishLogin(intent)
+    }
+    private fun finishLogin(i:Intent) {
+        val u=i.data ?: return
+        if(u.scheme!="tappilotbeta" || u.host!="account" || u.path!="/finish")return
+        i.data=null
+        val pending=pendingLogin
+        if(pending==null){toast("Please restart Cloud sign-in.");return}
+        if(pairing || SecureStore.hasToken() || pending.first!=u.getQueryParameter("state"))return
+        val id=u.getQueryParameter("id") ?: return
+        val code=u.getQueryParameter("code") ?: return
+        if(!listOf(id,code).all{it.matches(Regex("[a-f0-9]{64}"))})return
+        pendingLogin=null
+        setup="cloud"
+        pairing=true
+        pairingVisible=false
+        render()
+        Thread {
+            val error=try {
+                val data=JSONObject().put("id",id).put("code",code).put("verifier",pending.second)
+                val req=Request.Builder().url("$CLOUD/app/exchange").post(data.toString().toRequestBody("application/json".toMediaType())).build()
+                cloudClient.newCall(req).execute().use {
+                    check(it.isSuccessful)
+                    val token=JSONObject(it.body!!.string()).getString("token")
+                    check(token.matches(Regex("tpd_[a-f0-9]{64}")))
+                    ModeManager.set(Mode.OFF,"Cloud sign-in")
+                    Prefs.relayUrl="$CLOUD/d/$id"
+                    Prefs.mcpUrl="$CLOUD/d/$id/mcp"
+                    SecureStore.saveToken(token)
+                }
+                null
+            }catch(_:Exception){"Sign-in failed or expired. Please try again."}
+            handler.post {pairing=false; pairingResult?.invoke(error)}
+        }.start()
+    }
     private fun pairScreen() {
-        val lr = Ui.row(this).apply { setPadding(dp(2), dp(24), 0, 0) }
-        lr.addView(Ui.logo(this, 52), LinearLayout.LayoutParams(dp(52), dp(52)))
-        content.addView(lr)
-        title("Pair this phone", "Connect with a private Cloud beta invitation or your own relay.")
-        val guide = Ui.card(this)
-        guide.addView(Ui.text(this, "Cloud Connect (beta)", 15f, pal.t1, bold = true))
-        guide.addView(Ui.text(this, "Enter the full private relay URL and one-time code from your invitation. No PC or personal VPS is needed for an active cloud relay.", 12.5f, pal.t2))
-        guide.addView(Ui.divider(this))
-        guide.addView(Ui.text(this, "Self-hosted", 15f, pal.t1, bold = true))
-        guide.addView(Ui.text(this, "Enter the HTTPS address of your own server and its setup code. Your existing link continues to work.", 12.5f, pal.t2))
-        add(guide, 8)
+        header()
+        if(setup=="cloud"){
+            title("TapPilot Cloud","Sign in or create an account in your browser. Your personal relay and MCP address are set up automatically.")
+            add(Ui.text(this,"Private beta  ·  Invitation required. Signing in replaces your previous phone and disconnects its AI clients.",14f,pal.t2))
+            val msg=Ui.text(this,if(pairing)"Finishing sign-in…" else "",14f,pal.t2)
+            pairingMessage=msg
+            add(Ui.button(this,"Sign in or create account","primary"){signIn(msg)})
+            add(msg)
+            add(Ui.button(this,"Back to options","ghost"){choose("welcome")})
+            return
+        }
+        if(setup=="welcome"){
+            title("Welcome to TapPilot","Connect your AI to this phone. You decide what it can see and do.")
+            add(Ui.label(this,"Choose your connection"),22)
+            add(Ui.button(this,"Continue with Cloud","primary"){ choose("cloud") })
+            add(Ui.text(this,"Private beta · Sign in for automatic setup.",13f,pal.t2),6)
+            add(Ui.button(this,"Use a self-hosted relay","ghost"){choose("self")},20)
+            add(Ui.text(this,"Use your own server without a TapPilot account.",13f,pal.t2),6)
+        add(Ui.button(this,"Preview without pairing","ghost") {
+            if (pairing) { toast("Pairing is in progress"); return@button }
+            demo=true
+            demoMode=Mode.VIEW
+            demoEnd=android.os.SystemClock.elapsedRealtime()+872000L
+            go("home")
+        })
+            return
+        }
+        title("Self-hosted","Enter the HTTPS address and setup code from your relay. This connection uses only the server you choose.")
+        add(Ui.button(this,"Back to options","ghost"){choose("welcome")})
         val c = Ui.card(this)
         c.addView(Ui.text(this, "Relay address", 12.5f, pal.t2))
-        val relay = Ui.input(this, Config.DEFAULT_RELAY).apply { setText(Prefs.relayUrl.ifEmpty { Config.DEFAULT_RELAY }) }
+        val relay = Ui.input(this, Config.DEFAULT_RELAY).apply { setText(Prefs.relayUrl.takeUnless { it.startsWith(CLOUD) || it==Config.DEFAULT_RELAY }.orEmpty()) }
         c.addView(relay, Ui.lp(this, 6))
         c.addView(Ui.text(this, "Setup code", 12.5f, pal.t2).apply { setPadding(0, dp(14), 0, 0) })
         val code = Ui.input(this, "6 digits", number = true)
@@ -1635,6 +1806,7 @@ class MainActivity : Activity() {
         }
         c.addView(btn, Ui.lp(this, 6))
         add(c)
+        add(Ui.button(this,"Self-hosting guide","ghost"){browse("https://github.com/rakibul3790/tappilot/blob/main/relay/INSTALL.md")})
         add(Ui.text(this, "After pairing, the mode is Off. Nothing can control the phone until you switch it on.", 12.5f, pal.t2).apply {
             setPadding(dp(4), 0, 0, 0)
         })

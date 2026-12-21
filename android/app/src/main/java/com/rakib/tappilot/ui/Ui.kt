@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Typeface
+import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.text.InputType
 import android.view.Gravity
@@ -15,7 +16,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.rakib.tappilot.Prefs
 
-/** Flat colors: warm paper, ink, one cobalt accent. No gradients. */
+/** Warm porcelain and burnt orange, with a high-contrast night palette. */
 class Palette(
     val dark: Boolean,
     val bg: Int, val surf: Int, val surf2: Int, val line: Int,
@@ -31,9 +32,9 @@ class Palette(
 object Ui {
     val LIGHT = Palette(
         dark = false,
-        bg = 0xFFF3F0E8.toInt(), surf = 0xFFFFFCF6.toInt(), surf2 = 0xFFEAE6DB.toInt(), line = 0xFFE0DACC.toInt(),
-        t1 = 0xFF16161A.toInt(), t2 = 0xFF5D5A52.toInt(), t3 = 0xFF9A958A.toInt(),
-        acc = 0xFF2B44D6.toInt(), accBg = 0xFFE2E6FA.toInt(),
+        bg = 0xFFFFF9F6.toInt(), surf = 0xFFFFFFFF.toInt(), surf2 = 0xFFF9EEE9.toInt(), line = 0xFFE8DDD7.toInt(),
+        t1 = 0xFF16161A.toInt(), t2 = 0xFF514B49.toInt(), t3 = 0xFF736862.toInt(),
+        acc = 0xFFC43C12.toInt(), accBg = 0xFFFFE9DC.toInt(),
         amber = 0xFFA86400.toInt(), amberBg = 0xFFF6E9D0.toInt(),
         danger = 0xFFC2361F.toInt(), dangerBg = 0xFFF8E3DE.toInt(),
         ok = 0xFF2C7A4B.toInt(), okBg = 0xFFE0EFE5.toInt(),
@@ -41,13 +42,13 @@ object Ui {
     )
     val DARK = Palette(
         dark = true,
-        bg = 0xFF131210.toInt(), surf = 0xFF1C1B18.toInt(), surf2 = 0xFF262420.toInt(), line = 0xFF2F2D28.toInt(),
-        t1 = 0xFFF2EFE7.toInt(), t2 = 0xFFA9A499.toInt(), t3 = 0xFF6F6B62.toInt(),
-        acc = 0xFF8193FF.toInt(), accBg = 0xFF1F2547.toInt(),
+        bg = 0xFF121319.toInt(), surf = 0xFF20222C.toInt(), surf2 = 0xFF272A35.toInt(), line = 0xFF434451.toInt(),
+        t1 = 0xFFFFF7F0.toInt(), t2 = 0xFFD5CBC5.toInt(), t3 = 0xFFBCB4B2.toInt(),
+        acc = 0xFFFF986E.toInt(), accBg = 0xFF482A24.toInt(),
         amber = 0xFFE5A33C.toInt(), amberBg = 0xFF33270F.toInt(),
         danger = 0xFFF07560.toInt(), dangerBg = 0xFF3A1C16.toInt(),
         ok = 0xFF5DC48B.toInt(), okBg = 0xFF15301F.toInt(),
-        ink = 0xFFF2EFE7.toInt(), onInk = 0xFF131210.toInt(),
+        ink = 0xFFFFF7F0.toInt(), onInk = 0xFF121319.toInt(),
     )
 
     @Volatile
@@ -93,7 +94,7 @@ object Ui {
             setTextColor(color)
             typeface = when {
                 mono -> Typeface.MONOSPACE
-                bold -> Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                bold -> Typeface.create("sans-serif", Typeface.BOLD)
                 else -> Typeface.DEFAULT
             }
         }
@@ -114,7 +115,8 @@ object Ui {
     }
 
     fun card(ctx: Context): LinearLayout = column(ctx, 16, 14).apply {
-        background = bg(ctx, CARD, 16, LINE)
+        background = bg(ctx, CARD, 21, LINE)
+        elevation = dp(ctx, 1).toFloat()
     }
 
     fun lp(ctx: Context, top: Int = 12): LinearLayout.LayoutParams =
@@ -127,11 +129,11 @@ object Ui {
             isAllCaps = false
             textSize = 14f
             stateListAnimator = null
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
             when (style) {
-                "primary" -> { setTextColor(p.onInk); background = bg(ctx, p.ink, 12) }
-                "accent" -> { setTextColor(0xFFFFFFFF.toInt()); background = bg(ctx, p.acc, 12) }
-                "danger" -> { setTextColor(0xFFFFFFFF.toInt()); background = bg(ctx, p.danger, 12) }
+                "primary" -> { setTextColor(p.onInk); background = bg(ctx, p.ink, 16) }
+                "accent" -> { setTextColor(if (p.dark) p.onInk else Color.WHITE); background = bg(ctx, p.acc, 16) }
+                "danger" -> { setTextColor(if (p.dark) p.onInk else Color.WHITE); background = bg(ctx, p.danger, 16) }
                 "ghost" -> { setTextColor(T1); background = bg(ctx, CARD, 12, LINE) }
                 "link" -> { setTextColor(ACC); background = null }
             }
@@ -214,7 +216,7 @@ object Ui {
         for ((key, label) in items) {
             val sel = key == selected
             val fill = selColor(key)
-            val fg = if (!sel) T2 else if (fill == p.ink) p.onInk else 0xFFFFFFFF.toInt()
+            val fg = if (!sel) T2 else if (fill == p.ink || p.dark) p.onInk else 0xFFFFFFFF.toInt()
             val t = text(ctx, label, textSize, fg, bold = sel).apply {
                 gravity = Gravity.CENTER
                 setPadding(0, dp(ctx, 10), 0, dp(ctx, 10))
@@ -233,3 +235,4 @@ object Ui {
         }
     }
 }
+

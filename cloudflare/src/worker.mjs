@@ -17,9 +17,53 @@ async function limitedBody(req,max=32768) {
 }
 async function body(req){const result=JSON.parse(await limitedBody(req));if(!isObject(result))throw Error('object required');return result}
 function page(title,message){return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+escapeHTML(title)+'</title><h1>'+escapeHTML(title)+'</h1>'+message+'</html>',{headers:{...noStore,'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"}})}
+import {createRemoteJWKSet,jwtVerify} from 'jose';
+const keysets=new Map();
+const hex=x=>typeof x==='string'&&/^[0-9a-f]{64}$/.test(x);
+async function accounts(req,env,url){
+  const {ACCESS_ISSUER:issuer,ACCESS_AUD:audience,ACCOUNT_SECRET:secret,BETA_EMAILS:emails}=env;
+  const ready=url.origin==='https://tappilot-cloud.rakibislam.com'&&/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/.test(issuer)&&audience&&secret?.length>=32&&!!emails;
+  if(url.pathname==='/app/status')return json({ready:!!ready});
+  if(!ready)return bad('unavailable',503);
+  const internal=(id,action,data)=>env.DEVICES.get(env.DEVICES.idFromName(id)).fetch(url.origin+'/d/'+id+'/internal/'+action,{method:'POST',body:JSON.stringify(data||{})});
+  if(url.pathname==='/app/exchange'&&req.method==='POST'){
+    const {id,code,verifier}=await body(req);
+    if(![id,code,verifier].every(hex))return bad('invalid_request');
+    return internal(id,'exchange',{hash:await digest(code),challenge:await pkce(verifier)});
+  }
+  if(!['/account','/account/login'].includes(url.pathname))return bad('not_found',404);
+  const assertion=req.headers.get('Cf-Access-Jwt-Assertion');
+  if(!assertion)return bad('sign_in_required',401);
+  if(!keysets.has(issuer))keysets.set(issuer,createRemoteJWKSet(new URL(issuer+'/cdn-cgi/access/certs')));
+  const verified=await jwtVerify(assertion,keysets.get(issuer),{issuer,audience,algorithms:['RS256'],requiredClaims:['exp','sub','email']}).catch(()=>null);
+  const user=verified?.payload;
+  if(!user?.sub||!user.email||!emails.toLowerCase().split(',').map(x=>x.trim()).includes(user.email.toLowerCase()))return bad('invitation_required',403);
+  const id=await digest(JSON.stringify([secret,issuer,user.sub]));
+  if(req.method==='POST'&&req.headers.get('origin')!==url.origin)return bad('wrong_origin',403);
+  if(url.pathname==='/account'){
+    if(req.method==='POST'){
+      if((await limitedBody(req))!=='confirm=delete')return bad('confirmation_required');
+      await internal(id,'delete');
+      return page('TapPilot account removed','<p>Your phone and AI connections have been disconnected.</p><a href="/cdn-cgi/access/logout">Sign out</a>');
+    }
+    const info=await (await internal(id,'summary')).json();
+    return page('TapPilot Cloud','<p>'+escapeHTML(user.email)+'</p><p>'+(info.paired?'Phone paired':'No phone paired')+' · '+info.clients+' AI connections</p><p>Requests today (UTC) · '+info.count+'</p><a href="/cdn-cgi/access/logout">Sign out</a><form method="post"><label><input type="checkbox" name="confirm" value="delete" required> Disconnect all devices and delete my relay data</label><button>Delete account</button></form>');
+  }
+  const state=url.searchParams.get('state'),challenge=url.searchParams.get('challenge');
+  if(!hex(state)||!challenge||!/^[A-Za-z0-9_-]{43}$/.test(challenge))return bad('invalid_request');
+  if(req.method==='GET')return page('Connect this phone?', '<p>'+escapeHTML(user.email)+'</p><p>Continue only if you started this from TapPilot on this phone. This will replace your previous phone and revoke all linked AI clients. Access starts off.</p><form method="post"><button name="approve" value="yes">Approve this phone</button></form>');
+  if(req.method!=='POST'||await limitedBody(req)!=='approve=yes')return bad('approval_required',403);
+  const code=token();
+  const saved=await internal(id,'grant',{hash:await digest(code),challenge});
+  if(!saved.ok)return bad('unavailable',503);
+  return page('Finish in TapPilot','<p>Use this link on the same phone within two minutes.</p><a href="tappilotbeta://account/finish?id='+id+'&amp;state='+state+'&amp;code='+code+'">Return to TapPilot</a>');
+}
 export default {
   async fetch(req,env) {
     const url=new URL(req.url);
+    if(url.pathname.startsWith('/app/')||url.pathname==='/account'||url.pathname.startsWith('/account/')){
+      try{return await accounts(req,env,url)}catch{return bad('account_request_failed',400)}
+    }
     if(url.pathname==='/healthz'&&req.method==='GET')return json({ok:true,service:'TapPilot closed beta'});
     if(url.pathname==='/admin/invites'&&req.method==='POST'){
       if(!env.BETA_ADMIN_SECRET||env.BETA_ADMIN_SECRET.length<32||!equal(await digest(bearer(req)),await digest(env.BETA_ADMIN_SECRET)))return bad('unauthorized',401);
@@ -50,6 +94,31 @@ export class DeviceRelay {
     try{
       const url=new URL(req.url), match=url.pathname.match(routeRE), meta=url.pathname.match(metaRE), id=match?.[1]??meta?.[2], route=match?.[2]??'', base=url.origin+'/d/'+id;
       if(!id)return bad('not_found',404);
+      if(route==='/internal/summary') {
+        const s=await this.read();
+        return json({paired:!!s.phone,clients:Object.keys(s.ais).length,count:s.daily.date===new Date().toISOString().slice(0,10)?s.daily.count:0});
+      }
+      if(route==='/internal/delete'){
+        await this.mutate(s=>{const epoch=s.epoch+1;Object.assign(s,blank(),{epoch,login:null})});
+        this.closeAll();return json({ok:true});
+      }
+      if(route==='/internal/grant'){
+        const {hash,challenge}=await body(req);
+        await this.mutate(s=>{s.login={hash,challenge,expires:Date.now()+120000}});
+        return json({ok:true});
+      }
+      if(route==='/internal/exchange'){
+        const {hash,challenge}=await body(req),plain=token('tpd_'),phone=await digest(plain);
+        if(!fresh((await this.read()).login))return bad('invalid_grant',403);
+        const ok=await this.mutate(s=>{
+          if(!fresh(s.login)||!equal(s.login.hash,hash)||!equal(s.login.challenge,challenge))return false;
+          const epoch=s.epoch+1,daily=s.daily;
+          Object.assign(s,blank(),{epoch,daily,phone,initialized:true,login:null});
+          return true;
+        });
+        if(!ok)return bad('invalid_grant',403);
+        this.closeAll();return json({token:plain,relay:base,mcp_url:base+'/mcp'});
+      }
       if(route==='/internal/setup'&&req.method==='POST'){
         const {code}=await body(req);if(!/^\d{6}$/.test(code))return bad('invalid_code');
         const hash=await digest(code);const ok=await this.mutate(s=>{if(s.initialized)return false;s.initialized=true;s.setup={hash,expires:Date.now()+600000,tries:0};return true});
@@ -199,7 +268,7 @@ export class DeviceRelay {
       if(method==='create_key'&&Object.keys(s.ais).length<20){s.ais[id]={id,name,kind:'key',created:Date.now()/1000};s.tokens[keyHash]={ai:id,kind:'key'};return {id,name,key,mcp_url:a.base+'/mcp'}}
       if(method==='rename_ai'&&s.ais[p.id]){s.ais[p.id].name=name;return {ok:true}}
       if(method==='revoke_ai'){if(!s.ais[p.id])return {revoked:false};revoked=p.id;delete s.ais[p.id];for(const k in s.tokens)if(s.tokens[k].ai===p.id)delete s.tokens[k];for(const k in s.codes)if(s.codes[k].ai===p.id)delete s.codes[k];return {revoked:true}}
-      if(method==='unpair'){s.phone=null;s.epoch++;s.ais={};s.tokens={};s.clients={};s.requests={};s.codes={};s.aiCode=null;s.setup=null;return {ok:true}}
+      if(method==='unpair'){s.login=null;s.phone=null;s.epoch++;s.ais={};s.tokens={};s.clients={};s.requests={};s.codes={};s.aiCode=null;s.setup=null;return {ok:true}}
       return null;
     });
     if(revoked)this.cancelAI(revoked);if(!result)throw Error('not available');return result;

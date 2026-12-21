@@ -42,3 +42,36 @@ test('phone state enforces Off/View, then authorized command and cancellation',a
   while(!sent.length)await new Promise(resolve=>setTimeout(resolve,1));
   assert.equal(sent[0].type,'cmd');signal.abort();assert.equal((await pending).isError,true);assert.equal(sent[1].type,'cancel');
 });
+
+import {generateKeyPair,exportJWK,SignJWT} from 'jose';
+test('Cloud defaults closed, Access approval, per-account isolation, one-use exchange and deletion',async t=>{
+  const origin='https://tappilot-cloud.rakibislam.com', issuer='https://test.cloudflareaccess.com';
+  const conf={...env,ACCESS_ISSUER:issuer,ACCESS_AUD:'beta',ACCOUNT_SECRET:'x'.repeat(40),BETA_EMAILS:'test@example.org'};
+  const api=(path,opts={})=>worker.fetch(new Request(origin+path,opts),conf);
+  assert.equal((await (await request(origin+'/app/status')).json()).ready,false);
+  assert.equal((await api('/account')).status,401);
+  const {privateKey,publicKey}=await generateKeyPair('RS256');
+  const jwk=await exportJWK(publicKey);
+  t.mock.method(globalThis,'fetch',async url=>{
+    assert.equal(String(url),issuer+'/cdn-cgi/access/certs');
+    return Response.json({keys:[{...jwk,kid:'one'}]});
+  });
+  const identity=async (sub,email='test@example.org')=>({origin,'Cf-Access-Jwt-Assertion':await new SignJWT({email}).setProtectedHeader({alg:'RS256',kid:'one'}).setSubject(sub).setIssuer(issuer).setAudience('beta').setExpirationTime('5m').sign(privateKey)});
+  const headers=await identity('alice');
+  assert.equal((await api('/account',{headers:await identity('no','other@example.org')})).status,403);
+  const verifier='a'.repeat(64),state='c'.repeat(64);
+  const path='/account/login?state='+state+'&challenge='+await pkce(verifier);
+  const approve={method:'POST',body:'approve=yes',headers};
+  assert.equal((await api(path,{...approve,headers:{...headers,origin:'https://other.example'}})).status,403);
+  const html=await (await api(path,approve)).text();
+  const redirect=new URL(html.match(/tappilotbeta:[^"]+/)[0].replaceAll('&amp;','&'));
+  const {code,id}=Object.fromEntries(redirect.searchParams);
+  const exchange=v=>api('/app/exchange',{method:'POST',body:JSON.stringify({id,code,verifier:v})});
+  assert.equal((await exchange('b'.repeat(64))).status,403);
+  assert.equal((await (await exchange(verifier)).json()).mcp_url,origin+'/d/'+id+'/mcp');
+  assert.equal((await exchange(verifier)).status,403);
+  assert.match(await (await api('/account',{headers})).text(),/Phone paired/);
+  assert.match(await (await api('/account',{headers:await identity('bob')})).text(),/No phone paired/);
+  assert.equal((await api('/account',{headers,method:'POST',body:'confirm=delete'})).status,200);
+  assert.equal((await devices.get(id).read()).phone,null);
+});
