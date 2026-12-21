@@ -183,9 +183,11 @@ object Prefs {
         val o = aiModes()
         if (mode == "control") o.remove(aiId) else o.put(aiId, mode)
         sp.edit().putString("ai_modes", o.toString()).apply()
+        if (mode == "view") CommandExecutor.denyPending()
     }
 
     fun clearLink() {
         sp.edit().remove("mcp_url").remove("ai_modes").apply()
     }
 }
+

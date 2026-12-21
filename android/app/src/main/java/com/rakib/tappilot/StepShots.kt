@@ -31,8 +31,9 @@ object StepShots {
                 val s = PhoneAccessibilityService.instance ?: return@execute
                 if (mustHide(s)) { pending = null; TaskHistory.imageDone(ts.second, "hidden"); return@execute }
                 val bmp = Actions.grabForThumb(s) ?: return@execute
-                save(ts, bmp)
-                bmp.recycle()
+                try {
+                    if (CommandExecutor.cmdSeq == seq && !mustHide(s)) save(ts, bmp)
+                } finally { bmp.recycle() }
             } catch (e: Exception) { }
         }
     }
@@ -45,11 +46,7 @@ object StepShots {
         save(ts, full)
     }
 
-    private fun mustHide(svc: PhoneAccessibilityService): Boolean {
-        if (Prefs.isBlocked(svc.currentPackage())) return true
-        val f = try { svc.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) } catch (e: Exception) { null }
-        return f != null && ScreenReader.isSensitive(f)
-    }
+    private fun mustHide(svc: PhoneAccessibilityService): Boolean = !ScreenReader.mayCapture(svc)
 
     /** A protected screen (FLAG_SECURE) comes back black. */
     private fun isBlack(b: Bitmap): Boolean {
@@ -82,3 +79,4 @@ object StepShots {
         }
     }
 }
+

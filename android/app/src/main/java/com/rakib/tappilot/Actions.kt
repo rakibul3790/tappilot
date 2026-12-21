@@ -77,6 +77,7 @@ object Actions {
             .build()
         val latch = CountDownLatch(1)
         var ok = false
+        CommandExecutor.checkActive()
         val started = svc.dispatchGesture(g, object : AccessibilityService.GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) { ok = true; latch.countDown() }
             override fun onCancelled(gestureDescription: GestureDescription?) { latch.countDown() }
@@ -89,8 +90,11 @@ object Actions {
     private fun checkPoint(svc: PhoneAccessibilityService, x: Int, y: Int) {
         val (w, h) = DeviceInfo.screenSize(svc)
         if (x < 0 || y < 0 || x >= w || y >= h) throw CmdError("bad_arguments", "Point ($x, $y) is outside the screen ${w}x$h.")
+        if (!ScreenReader.allowedPackage(svc, svc.currentPackage())) throw CmdError("app_not_allowed", "The screen is not available to AI.")
         val n = ScreenReader.nodeAt(svc, x, y)
-        if (n != null && ScreenReader.isSensitive(n)) throw CmdError("blocked_field", "That point is a password or PIN field.")
+        if (n == null) throw CmdError("app_not_allowed", "Unable to verify the target at this point.")
+        ScreenReader.requireTarget(svc, n)
+        if (ScreenReader.isSensitive(n)) throw CmdError("blocked_field", "That point is a password or PIN field.")
     }
 
     fun tapPoint(svc: PhoneAccessibilityService, x: Int, y: Int, durationMs: Long = 60): Boolean {
@@ -116,11 +120,14 @@ object Actions {
     }
 
     fun tapNode(svc: PhoneAccessibilityService, n: AccessibilityNodeInfo): String {
+        ScreenReader.requireTarget(svc, n)
         val target = ScreenReader.clickTarget(n)
         val (x, y) = center(n)
         if (target != null) {
             mark(x, y)
             CursorOverlay.glideTo(x, y, aiName)
+            ScreenReader.requireTarget(svc, target)
+            CommandExecutor.checkActive()
             if (target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                 CursorOverlay.tapped(x, y)
                 buzz(svc)
@@ -188,6 +195,8 @@ object Actions {
             mark(lx, ly)
             CursorOverlay.glideTo(lx, ly, aiName)
             while (cur != null && hops < 6) {
+                ScreenReader.requireTarget(svc, cur)
+                CommandExecutor.checkActive()
                 if (cur.isLongClickable && cur.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
                     CursorOverlay.tapped(lx, ly, true)
                     buzz(svc)
@@ -207,6 +216,7 @@ object Actions {
 
     fun swipe(svc: PhoneAccessibilityService, x1: Int, y1: Int, x2: Int, y2: Int, dur: Long): Boolean {
         val (w, h) = DeviceInfo.screenSize(svc)
+        checkPoint(svc, x1, y1); checkPoint(svc, x2, y2)
         val clampX = { v: Int -> v.coerceIn(0, w - 1).toFloat() }
         val clampY = { v: Int -> v.coerceIn(0, h - 1).toFloat() }
         val p = Path().apply { moveTo(clampX(x1), clampY(y1)); lineTo(clampX(x2), clampY(y2)) }
@@ -251,11 +261,14 @@ object Actions {
                 forward -> AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT
                 else -> AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT
             }
+            ScreenReader.requireTarget(svc, target)
             scrollTrail(target, dir)
+            CommandExecutor.checkActive()
             if (target.actionList.any { it.id == action.id } && target.performAction(action.id)) {
                 return JSONObject().put("scrolled", dir).put("method", "action")
             }
             val generic = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            CommandExecutor.checkActive()
             if (target.performAction(generic)) return JSONObject().put("scrolled", dir).put("method", "action")
         }
         // Fallback: swipe in the middle of the screen (or the element).
@@ -302,7 +315,7 @@ object Actions {
         }
         if (n == null) throw CmdError("no_input", "No text input is focused. Tap the input first or give its element_id.")
         if (ScreenReader.isSensitive(n)) throw CmdError("blocked_field", "Typing into password, PIN or OTP fields is not allowed.")
-        if (Prefs.isBlocked(n.packageName?.toString())) throw CmdError("blocked_app", "This app is blocked for AI control.")
+        ScreenReader.requireTarget(svc, n)
         run {
             val gr = Rect(); n.getBoundsInScreen(gr)
             if (!gr.isEmpty) {
@@ -315,13 +328,15 @@ object Actions {
             val existing = if (n.isShowingHintText) "" else (n.text?.toString() ?: "")
             val newText = if (clear) text else existing + text
             val b = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, newText) }
+            CommandExecutor.checkActive()
             if (n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)) {
                 // One quick check (most apps update at once), then one more a bit later.
-                if (hasText(n, text, 120) || hasText(n, text, 180)) return typed(text, clear, "set_text")
+                if (hasText(n, newText, 120) || hasText(n, newText, 180)) return typed(text, clear, "set_text")
+                throw CmdError("unverified", "The editor accepted the input but could not verify it; read the screen before retrying.")
             }
         }
         // Some apps (like Samsung Notes) ignore set-text. Paste the text instead.
-        if (paste(svc, n, text, clear)) return typed(text, clear, "paste")
+        // No clipboard fallback: never overwrite or clear the owner's clipboard.
         // Still nothing: a real finger tap on the input opens it properly (keyboard up), then try again.
         val r = Rect()
         n.getBoundsInScreen(r)
@@ -332,15 +347,19 @@ object Actions {
             if (tapPoint(svc, tx, ty)) {
                 val m = waitFocus(svc, 500, n) ?: n
                 if (ScreenReader.isSensitive(m)) throw CmdError("blocked_field", "Typing into password, PIN or OTP fields is not allowed.")
+                ScreenReader.requireTarget(svc, m)
                 if (m.isEditable) {
                     m.refresh()
                     val existing = if (m.isShowingHintText) "" else (m.text?.toString() ?: "")
                     val b = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, if (clear) text else existing + text) }
+                    CommandExecutor.checkActive()
                     if (m.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)) {
-                        if (hasText(m, text, 120) || hasText(m, text, 180)) return typed(text, clear, "tap_set_text")
+                        val expected = if (clear) text else existing + text
+                        if (hasText(m, expected, 120) || hasText(m, expected, 180)) return typed(text, clear, "tap_set_text")
+                        throw CmdError("unverified", "Text could not be verified; read the screen before retrying.")
                     }
                 }
-                if (paste(svc, m, text, clear)) return typed(text, clear, "tap_paste")
+                // Do not use the clipboard.
             }
         }
         throw CmdError("failed", "This input did not accept text.")
@@ -349,7 +368,7 @@ object Actions {
     private fun hasText(n: AccessibilityNodeInfo, text: String, afterMs: Long): Boolean {
         Thread.sleep(afterMs)
         n.refresh()
-        return text.isEmpty() || (n.text?.toString() ?: "").contains(text.take(40))
+        return (if (n.isShowingHintText) "" else n.text?.toString() ?: "") == text
     }
 
     /** Wait (up to [ms]) for an input to take focus; with [old] given, a different one. */
@@ -375,41 +394,8 @@ object Actions {
         latch.await(2, TimeUnit.SECONDS)
     }
 
-    private fun paste(svc: PhoneAccessibilityService, node: AccessibilityNodeInfo, text: String, clear: Boolean): Boolean {
-        val cm = svc.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
-        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        node.refresh()
-        val before = node.text?.toString() ?: ""
-        if (clear && before.isNotEmpty()) {
-            val sel = Bundle().apply {
-                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
-                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, before.length)
-            }
-            node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, sel)
-        }
-        onMain { cm.setPrimaryClip(ClipData.newPlainText("${Config.APP_NAME} text", text)) }
-        Thread.sleep(60)
-        var ok = node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-        if (!ok) {
-            // The focused input may be a child or the real editor got focus after the tap.
-            val f = svc.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            if (f != null && !ScreenReader.isSensitive(f)) ok = f.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-        }
-        // Wait until the text shows (up to 400 ms) before clearing the clipboard.
-        if (ok) {
-            val end = System.currentTimeMillis() + 400
-            while (System.currentTimeMillis() < end) {
-                node.refresh()
-                if ((node.text?.toString() ?: "").contains(text.take(40))) break
-                Thread.sleep(50)
-            }
-        }
-        // Don't leave the text on the clipboard.
-        onMain { try { if (Build.VERSION.SDK_INT >= 28) cm.clearPrimaryClip() } catch (e: Exception) { } }
-        return ok
-    }
-
     fun pressKey(svc: PhoneAccessibilityService, key: String): JSONObject {
+        CommandExecutor.checkActive()
         val ok = when (key) {
             "back" -> svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
             "home" -> svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
@@ -419,6 +405,8 @@ object Actions {
             "enter" -> {
                 val f = svc.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
                     ?: throw CmdError("no_input", "No text input is focused, so Enter has nothing to submit.")
+                ScreenReader.requireTarget(svc, f)
+                CommandExecutor.checkActive()
                 f.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
             }
             else -> throw CmdError("bad_arguments", "Unknown key $key.")
@@ -470,6 +458,7 @@ object Actions {
         val launch = svc.packageManager.getLaunchIntentForPackage(app.pkg)
             ?: throw CmdError("failed", "${app.name} can't be opened.")
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        CommandExecutor.checkActive()
         svc.startActivity(launch)
         return JSONObject().put("opened", app.name).put("package", app.pkg)
     }
@@ -478,6 +467,9 @@ object Actions {
         val uri = Uri.parse(url.trim())
         if (uri.scheme != "https" && uri.scheme != "http") throw CmdError("bad_arguments", "Only http and https links can be opened.")
         val i = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val target = svc.packageManager.resolveActivity(i, 0)?.activityInfo?.packageName
+        if (!ScreenReader.allowedPackage(svc, target)) throw CmdError("app_not_allowed", "The link target is not allowed.")
+        CommandExecutor.checkActive()
         try {
             svc.startActivity(i)
         } catch (e: Exception) {
@@ -494,6 +486,8 @@ object Actions {
         val start = System.currentTimeMillis()
         while (true) {
             if (cancelled()) throw CmdError("cancelled", "Cancelled.")
+            CommandExecutor.checkActive()
+            if (!ScreenReader.allowedPackage(svc, svc.currentPackage())) throw CmdError("app_not_allowed", "The screen is not available to AI.")
             val present = ScreenReader.screenText(svc).contains(q)
             if (present != gone) {
                 return JSONObject().put("found", true).put("waited_ms", System.currentTimeMillis() - start)
@@ -516,13 +510,17 @@ object Actions {
     private fun grab(svc: PhoneAccessibilityService): Pair<Bitmap?, Int> = synchronized(shotLock) {
         val wait = 1000 - (android.os.SystemClock.elapsedRealtime() - lastShotAt)
         if (wait > 0) Thread.sleep(wait + 20)
+        CommandExecutor.checkActive()
+        if (!ScreenReader.mayCapture(svc)) return@synchronized null to -1
         try { grabNow(svc) } finally { lastShotAt = android.os.SystemClock.elapsedRealtime() }
     }
 
     /** Picture for the history (no cursor hiding). Null if not possible right now. */
     fun grabForThumb(svc: PhoneAccessibilityService): Bitmap? {
         if (android.os.SystemClock.elapsedRealtime() - lastShotAt < 1000) return null
-        return grab(svc).first
+        val bmp = grab(svc).first ?: return null
+        if (!ScreenReader.mayCapture(svc)) { bmp.recycle(); return null }
+        return bmp
     }
 
     private fun grabNow(svc: PhoneAccessibilityService): Pair<Bitmap?, Int> {
@@ -550,6 +548,7 @@ object Actions {
     }
 
     fun screenshot(svc: PhoneAccessibilityService, maxSize: Int): Shot {
+        if (!ScreenReader.mayCapture(svc)) throw CmdError("blocked_field", "Screenshot unavailable on this screen.")
         var (bmp, err) = grab(svc)
         if (bmp == null && err == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
             // grab() waits for the rest of the one-second gap itself.
@@ -557,7 +556,11 @@ object Actions {
             bmp = again.first; err = again.second
         }
         val full = bmp ?: throw CmdError("failed", "Could not take a screenshot (code $err).")
-        try { StepShots.fromShot(svc, full) } catch (e: Exception) { }
+        try {
+            CommandExecutor.checkActive()
+            if (!ScreenReader.mayCapture(svc)) throw CmdError("blocked_field", "Screenshot unavailable on this screen.")
+        } catch (e: Exception) { full.recycle(); throw e }
+        // Do not associate separately requested screenshots with unrelated history steps.
         val longest = max(full.width, full.height)
         val scale = min(1.0, maxSize.toDouble() / longest)
         val out = if (scale < 1.0) Bitmap.createScaledBitmap(full, (full.width * scale).toInt(), (full.height * scale).toInt(), true) else full
@@ -573,3 +576,4 @@ object Actions {
         return Shot(Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP), info)
     }
 }
+

@@ -51,7 +51,10 @@ def create_app(settings=None, fetcher=None):
         if method == "list_ais":
             return {"ais": store.list_ais()}
         if method == "revoke_ai":
-            return {"revoked": store.revoke_ai(str(params.get("id", "")))}
+            ai_id = str(params.get("id", ""))
+            revoked = store.revoke_ai(ai_id)
+            await hub.cancel_ai(ai_id)
+            return {"revoked": revoked}
         if method == "rename_ai":
             store.rename_ai(str(params.get("id", "")), str(params.get("name", "")))
             return {"ok": True}
@@ -132,7 +135,7 @@ def create_app(settings=None, fetcher=None):
         except ValueError:
             return JSONResponse({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}},
                                 status_code=400)
-        ai = {"id": ai["id"], "name": ai["name"]}
+        ai = {"id": ai["id"], "name": ai["name"], "bearer": token}
         if isinstance(msg, list):
             out = [r for r in [await mcp.handle(m, ai) for m in msg[:20]] if r is not None]
             return JSONResponse(out) if out else Response(status_code=202)
@@ -156,3 +159,4 @@ def _from_env():
 
 
 app = _from_env() if os.environ.get("TAPPILOT_NO_AUTOAPP") != "1" else None
+

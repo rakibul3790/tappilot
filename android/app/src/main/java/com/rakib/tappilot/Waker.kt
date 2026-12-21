@@ -31,6 +31,7 @@ object Waker {
 
     /** Command thread. Wakes the screen and waits up to [waitS] s for the user to unlock. */
     fun wake(svc: PhoneAccessibilityService, ai: String, waitS: Int): JSONObject {
+        CommandExecutor.checkActive()
         if (!Prefs.allowWake) throw CmdError("not_allowed", "Waking the screen is off on the phone. The user can turn on Settings > Allow AI to wake screen.")
         if (DeviceInfo.screenOn(svc) && !DeviceInfo.isLocked(svc)) return state(svc).put("unlocked_by_user", false)
         val wasLocked = DeviceInfo.isLocked(svc)
@@ -47,6 +48,7 @@ object Waker {
         } catch (e: Exception) { }
         val end = SystemClock.elapsedRealtime() + waitS.coerceIn(0, 60) * 1000L + 1500
         while (SystemClock.elapsedRealtime() < end) {
+            CommandExecutor.checkActive()
             if (DeviceInfo.screenOn(svc) && !DeviceInfo.isLocked(svc)) break
             Thread.sleep(250)
         }
@@ -68,6 +70,8 @@ object Waker {
     }
 
     /** Screen stays on while the AI works (or the AI asked); off on Pause, Take control, finish. */
+    fun reset() { askedOn = false; WakeActivity.closeAll(); update() }
+
     fun update() {
         main.post {
             val want = (askedOn || AiSession.state == AiSession.State.RUNNING) &&
@@ -92,3 +96,4 @@ object Waker {
         }
     }
 }
+

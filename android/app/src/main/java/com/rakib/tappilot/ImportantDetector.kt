@@ -75,7 +75,7 @@ object ImportantDetector {
         "tap" -> if (args.optString("element_id").isNotEmpty()) "Tap an item on screen" else "Tap at ${args.optInt("x")}, ${args.optInt("y")}"
         "tap_text" -> "Tap \"${args.optString("text").take(60)}\""
         "long_press" -> "Long press an item"
-        "type_text" -> "Type: \"${args.optString("text").take(80)}\""
+        "type_text" -> "Type text"
         "press_key" -> "Press ${args.optString("key")}"
         "swipe" -> "Swipe on screen"
         "scroll" -> "Scroll ${args.optString("direction")}"
@@ -84,3 +84,4 @@ object ImportantDetector {
         else -> tool
     }
 }
+

@@ -471,8 +471,8 @@ def test_repair_kicks_old_phone_and_unpair(srv):
     key = key_for(phone)
     token2 = pair(srv)
     time.sleep(0.3)
-    res = mcp(srv, key, "tools/call", {"name": "tap", "arguments": {"element_id": "e1"}}).json()["result"]
-    assert res["content"][0]["text"].startswith("phone_offline")
+    res = mcp(srv, key, "tools/call", {"name": "tap", "arguments": {"element_id": "e1"}})
+    assert res.status_code == 401
     with pytest.raises(Exception):
         FakePhone(srv, phone.token)
     phone2 = FakePhone(srv, token2)
@@ -691,3 +691,4 @@ def test_phone_back_during_reconnect_wait_gets_command():
         box["p"].close()
     finally:
         s.stop()
+

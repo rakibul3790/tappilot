@@ -15,6 +15,22 @@ object CommandExecutor {
     private val recent = object : LinkedHashMap<String, JSONObject?>() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, JSONObject?>?) = size > Config.RECENT_IDS
     }
+    private val epoch = java.util.concurrent.atomic.AtomicLong()
+    private data class Permit(val id: String, val epoch: Long, val aiId: String?, val control: Boolean)
+    private val permit = ThreadLocal<Permit>()
+
+    /** Called immediately before an Android side effect; cancellation is cooperative. */
+    fun checkActive() {
+        val p = permit.get() ?: return
+        if (epoch.get() != p.epoch || cancelled.contains(p.id))
+            throw CmdError("cancelled", "The command was cancelled.")
+        if (ModeManager.mode == Mode.OFF) throw CmdError("mode_off", "Control is off.")
+        if (p.control && (ModeManager.mode != Mode.CONTROL || Prefs.aiMode(p.aiId) == "view"))
+            throw CmdError("view_only", "Control is not authorized.")
+        if (p.control && AiSession.state in setOf(AiSession.State.PAUSED, AiSession.State.USER))
+            throw CmdError("paused_by_user", "The user paused or took control.")
+    }
+
     private val cancelled: MutableSet<String> = Collections.synchronizedSet(HashSet())
 
     private val VIEW_TOOLS = setOf("device_status", "screenshot", "get_screen", "list_apps", "wait_for_text")
@@ -43,7 +59,8 @@ object CommandExecutor {
             }
             recent[id] = null
         }
-        exec.execute { run(msg) }
+        val acceptedEpoch = epoch.get()
+        exec.execute { run(msg, acceptedEpoch) }
     }
 
     fun cancel(id: String) {
@@ -53,10 +70,13 @@ object CommandExecutor {
 
     /** Mode Off or link lost: the open popup is denied. */
     fun denyPending() {
+        epoch.incrementAndGet()
         ApprovalOverlay.denyCommandPopup()
+        AiSession.end("cancelled")
+        Waker.reset()
     }
 
-    private fun run(msg: JSONObject) {
+    private fun run(msg: JSONObject, acceptedEpoch: Long) {
         val startedAt = android.os.SystemClock.elapsedRealtime()
         val id = msg.optString("id")
         val tool = msg.optString("tool")
@@ -71,9 +91,11 @@ object CommandExecutor {
         var detail = ImportantDetector.summary(tool, args)
         val result = JSONObject().put("type", "result").put("id", id)
         try {
-            if (cancelled.remove(id)) throw CmdError("cancelled", "The command was cancelled.")
+            if (acceptedEpoch != epoch.get() || cancelled.contains(id)) throw CmdError("cancelled", "The command was cancelled.")
             if (sentAt > 0 && serverNow - sentAt > ttl) throw CmdError("expired", "The command arrived too late and was not run.")
+            permit.set(Permit(id, acceptedEpoch, aiId, tool !in VIEW_TOOLS && tool != "finish_task"))
             val out = execute(id, tool, args, ai, aiId)
+            if (tool != "device_status") checkActive()
             result.put("ok", true).put("data", out.data)
             out.imageB64?.let { result.put("image_b64", it).put("mime", "image/jpeg") }
         } catch (e: CmdError) {
@@ -88,6 +110,7 @@ object CommandExecutor {
             result.put("ok", false).put("error", JSONObject().put("code", "failed").put("message", e.message ?: e.javaClass.simpleName))
             logResult = ActivityLog.Result.FAILED
         }
+        permit.remove()
         if (tool != "device_status") {
             IslandOverlay.onCommandEnd()
             CursorOverlay.idle()
@@ -119,17 +142,18 @@ object CommandExecutor {
             val st = steps.optJSONObject(i) ?: throw CmdError("bad_arguments", "Step $i is not an object.")
             val t = st.optString("tool")
             if (t !in STEP_TOOLS) throw CmdError("bad_arguments", "Step $i: $t can't be used in run_steps.")
-            if (cancelled.contains(id)) { stoppedAt = i; why = "cancelled"; break }
+            checkActive()
             if (android.os.SystemClock.elapsedRealtime() - start > STEPS_MAX_MS) { stoppedAt = i; why = "time_limit"; break }
             val a = st.optJSONObject("args") ?: JSONObject()
             try {
                 val out = execute(id, t, a, ai, aiId)
+                if (t == "wait_for_text" && !out.data.optBoolean("found")) throw CmdError("wait_timeout", "Expected text not found.")
                 results.put(JSONObject().put("tool", t).put("ok", true).put("data", out.data))
                 done++
             } catch (e: CmdError) {
                 results.put(JSONObject().put("tool", t).put("ok", false)
                     .put("error", JSONObject().put("code", e.code).put("message", e.message)))
-                if (stopOnError || e.code in setOf("denied_by_user", "approval_timeout", "mode_off", "cancelled", "phone_locked", "blocked_app")) {
+                if (stopOnError || e.code in setOf("denied_by_user", "approval_timeout", "mode_off", "cancelled", "phone_locked", "blocked_app", "blocked_field", "app_not_allowed", "view_only", "paused_by_user", "screen_changed_by_user", "wait_timeout")) {
                     stoppedAt = i; why = e.code; break
                 }
             }
@@ -177,31 +201,42 @@ object CommandExecutor {
         if (tool !in ALL_TOOLS) throw CmdError("unknown_tool", "The phone app doesn't know $tool.")
         val app = App.instance
         if (tool == "device_status") return Out(DeviceInfo.status(app))
+        // Gate every command, including wake and batched commands, before side effects.
+        if (ModeManager.mode == Mode.OFF) throw CmdError("mode_off", "Control is off.")
+        if (tool !in VIEW_TOOLS && tool != "finish_task" &&
+            (ModeManager.mode != Mode.CONTROL || Prefs.aiMode(aiId) == "view"))
+            throw CmdError("view_only", "Control is not authorized.")
         cmdSeq++
         lastCmdAt = android.os.SystemClock.elapsedRealtime()
         RelayService.activity()
 
         val mode = ModeManager.mode
         if (mode == Mode.OFF) throw CmdError("mode_off", "${Config.APP_NAME} is Off on the phone. Ask the user to switch on View only or Control.")
+        AiSession.requireOwner(aiId)
         // Check that Accessibility really works (not only that it is "on"); repair it if we can.
         val health = A11yHealth.ensure(app)
         if (!health.usable) throw A11yHealth.error(health)
         val svc = PhoneAccessibilityService.instance ?: throw A11yHealth.error(A11yHealth.probe(app))
         // Task done: cursor, button and glow hide; Control stays on.
-        if (tool == "finish_task") return Out(AiSession.finish(svc, args.optString("summary").trim()))
+        if (tool == "finish_task") {
+            if (Prefs.aiMode(aiId) == "view" || ModeManager.mode != Mode.CONTROL) throw CmdError("view_only", "Control is not authorized.")
+            checkActive()
+            return Out(AiSession.finish(svc, args.optString("summary").trim()))
+        }
         // Waking works while locked; it never passes a secure lock (the user unlocks).
-        if (tool == "wake_phone") return Out(Waker.wake(svc, ai, args.optInt("wait_unlock_s", 30).coerceIn(0, 60)))
+        if (tool == "wake_phone") { checkActive(); return Out(Waker.wake(svc, ai, args.optInt("wait_unlock_s", 30).coerceIn(0, 60))) }
         if (tool == "run_steps") return runSteps(id, args, ai, aiId)
         if (tool !in VIEW_TOOLS && mode != Mode.CONTROL) throw CmdError("view_only", "The phone is in View only mode. Ask the user to switch Control on.")
         val aiControl = Prefs.aiMode(aiId) != "view"
         if (tool !in VIEW_TOOLS && !aiControl) throw CmdError("view_only", "This AI is set to View only on the phone. Ask the user to change it in the app.")
-        if (tool == "lock_phone") return Out(Waker.lock(svc))
-        if (tool == "keep_screen_on") return Out(Waker.keepOn(args.optBoolean("on", true)))
+        if (tool == "lock_phone") { checkActive(); return Out(Waker.lock(svc)) }
+        if (tool == "keep_screen_on") { checkActive(); return Out(Waker.keepOn(args.optBoolean("on", true))) }
         // Control: the task gets its floating button and the touch shield; wait while paused / user has control.
         if (mode == Mode.CONTROL && aiControl) {
-            AiSession.commandStarting(svc, ai)
+            AiSession.commandStarting(svc, ai, aiId)
             AiSession.awaitGo(id, { cancelled.contains(id) }, tool !in VIEW_TOOLS)
         }
+        checkActive()
         if (DeviceInfo.isLocked(app)) throw CmdError("phone_locked",
             if (Prefs.allowWake) "The phone is locked. Call wake_phone and wait for the user to unlock it (the AI never unlocks)."
             else "The phone is locked. Ask the user to unlock it.")
@@ -213,6 +248,7 @@ object CommandExecutor {
             throw CmdError("blocked_app", "The app on screen is blocked for AI control (banking or payment). Only back/home work here.")
         }
         val freeTools = setOf("list_apps", "open_app")
+        if (pkg.isNullOrBlank() && tool !in freeTools && !escapeKey) throw CmdError("app_not_allowed", "Unknown foreground app.")
         if (!Prefs.isAllowed(pkg) && tool !in freeTools && !escapeKey) {
             throw CmdError("app_not_allowed", "The app on screen is not in the user's allowed apps list. Use back/home or open an allowed app.")
         }
@@ -239,6 +275,9 @@ object CommandExecutor {
             if (ModeManager.mode != Mode.CONTROL) throw CmdError("mode_off", "Control was switched off.")
         }
 
+        checkActive()
+        // An approval is scoped to the screen/app the owner was shown.
+        if (svc.currentPackage() != pkg) throw CmdError("screen_changed_by_user", "The foreground app changed. Read the screen again.")
         val record = mode == Mode.CONTROL && aiControl && tool in ACTION_TOOLS
         Actions.stepImportant = reason != null
         Actions.lastX = -1; Actions.lastY = -1; Actions.lastFix = ""
@@ -272,7 +311,7 @@ object CommandExecutor {
             else -> throw CmdError("unknown_tool", tool)
         }.also { stepOk = true } } finally {
             if (record) {
-                val text = if (tool == "type_text") args.optString("intent").trim().ifEmpty { "Type text" }
+                val text = if (tool == "type_text") "Type text"
                     else args.optString("intent").trim().ifEmpty { ImportantDetector.summary(tool, args) }
                 TaskHistory.addStep(tool, text, Actions.lastX, Actions.lastY, stepOk,
                     android.os.SystemClock.elapsedRealtime() - stepStart, Actions.lastFix)?.let { StepShots.after(svc, it) }
@@ -284,3 +323,4 @@ object CommandExecutor {
         return out
     }
 }
+

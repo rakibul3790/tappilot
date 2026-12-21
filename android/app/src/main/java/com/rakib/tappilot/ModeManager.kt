@@ -29,7 +29,7 @@ object ModeManager {
     private val autoOff = Runnable { set(Mode.OFF, "auto-off") }
 
     fun set(newMode: Mode, reason: String = "you") {
-        main.post {
+        val change = Runnable {
             val old = mode
             mode = newMode
             main.removeCallbacks(autoOff)
@@ -38,12 +38,14 @@ object ModeManager {
                 main.postDelayed(autoOff, mins * 60_000L)
                 System.currentTimeMillis() + mins * 60_000L
             } else 0L
-            if (newMode == Mode.OFF) CommandExecutor.denyPending()
+            if (newMode == Mode.OFF || (old == Mode.CONTROL && newMode != Mode.CONTROL)) CommandExecutor.denyPending()
             if (old != newMode) ActivityLog.add(null, "mode", "${newMode.label} ($reason)", ActivityLog.Result.INFO)
             for (l in listeners) l()
         }
+        if (Looper.myLooper() == Looper.getMainLooper()) change.run() else main.post(change)
     }
 
     fun addListener(l: () -> Unit) = listeners.add(l)
     fun removeListener(l: () -> Unit) = listeners.remove(l)
 }
+

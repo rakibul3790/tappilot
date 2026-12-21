@@ -180,7 +180,9 @@ class McpHandler:
             return None  # a response from the client; nothing to do
         mid = msg.get("id")
         method = msg.get("method")
-        params = msg.get("params") or {}
+        params = msg.get("params", {})
+        if not isinstance(method, str) or not isinstance(params, dict):
+            return _rpc_error(mid, -32602, "Invalid params") if mid is not None else None
         if mid is None:
             return None  # notification
         if method == "initialize":
@@ -197,11 +199,11 @@ class McpHandler:
         if method == "tools/list":
             return _ok(mid, {"tools": [_public_tool(t) for t in TOOLS]})
         if method == "tools/call":
-            return _ok(mid, await self.call_tool(params.get("name"), params.get("arguments") or {}, ai))
+            return _ok(mid, await self.call_tool(params.get("name"), params.get("arguments", {}), ai))
         return _rpc_error(mid, -32601, "Method not found")
 
     async def call_tool(self, name, args, ai):
-        tool = TOOL_BY_NAME.get(name)
+        tool = TOOL_BY_NAME.get(name) if isinstance(name, str) else None
         if tool is None:
             return _err("unknown_tool", f"No tool named {name!r}.")
         if not isinstance(args, dict):
@@ -226,7 +228,10 @@ class McpHandler:
             return _text_result({"online": False, "message": "The phone is offline."})
         started = time.monotonic()
         try:
-            res = await self.hub.command(name, args, {"id": ai["id"], "name": ai["name"]}, timeout)
+            def authorized():
+                row = self.store.ai_for_bearer(ai["bearer"]) if "bearer" in ai else self.store.ai(ai["id"])
+                return row is not None and not row["revoked"]
+            res = await self.hub.command(name, args, {"id": ai["id"], "name": ai["name"]}, timeout, authorized=authorized)
         except PhoneError as exc:
             ms = (time.monotonic() - started) * 1000
             log.info("tool %s by %s: %s %dms", name, ai["id"], exc.code, ms)
@@ -308,3 +313,4 @@ def _check_steps(steps):
         if bad:
             return f"step {i} ({name}): {bad}"
     return None
+

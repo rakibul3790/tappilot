@@ -97,6 +97,7 @@ class RelayService : Service() {
         handler.removeCallbacks(reconnectTask)
         handler.removeCallbacks(pingTask)
         PhoneAccessibilityService.instance?.setLight(false)
+        CommandExecutor.denyPending()
         generation++
         ws?.close(1000, "service stopped")
         ws = null
@@ -126,6 +127,7 @@ class RelayService : Service() {
             changed()
             return
         }
+        CommandExecutor.denyPending()
         val gen = ++generation
         ws?.cancel()
         val url = relay.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://") + "/phone/ws"
@@ -157,11 +159,11 @@ class RelayService : Service() {
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
             webSocket.close(1000, null)
-            if (gen == generation) handler.post { dropped(code, reason) }
+            if (gen == generation) handler.post { if (gen == generation) dropped(code, reason) }
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            if (gen == generation) handler.post { dropped(response?.code ?: 0, t.message) }
+            if (gen == generation) handler.post { if (gen == generation) dropped(response?.code ?: 0, t.message) }
         }
     }
 
@@ -312,3 +314,4 @@ class RelayService : Service() {
         fun removeListener(l: () -> Unit) = listeners.remove(l)
     }
 }
+

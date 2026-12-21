@@ -96,8 +96,10 @@ class Store:
     def pair_device(self, name):
         token = new_token("tpd_")
         with self.lock:
-            self.db.execute("DELETE FROM device")
-            self.db.execute("INSERT INTO device VALUES (1,?,?,?,NULL)", (h(token), name[:60], time.time()))
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                self._clear_pairing()
+                self.db.execute("INSERT INTO device VALUES (1,?,?,?,NULL)", (h(token), name[:60], time.time()))
         return token
 
     def device_by_token(self, token):
@@ -108,8 +110,16 @@ class Store:
     def device(self):
         return self.one("SELECT * FROM device")
 
+    def _clear_pairing(self):
+        # Run in the caller's transaction. Old phone and AI credentials never cross pairing boundaries.
+        for table in ("device", "tokens", "auth_codes", "auth_requests", "codes", "failures"):
+            self.db.execute(f"DELETE FROM {table}")
+        self.db.execute("UPDATE ais SET revoked=1")
+
     def unpair(self):
-        self.q("DELETE FROM device")
+        with self.lock, self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self._clear_pairing()
 
     def touch_device(self):
         self.q("UPDATE device SET last_seen=?", (time.time(),))
@@ -199,7 +209,8 @@ class Store:
             row = self.one(
                 "SELECT t.ai_id FROM tokens t JOIN ais a ON a.id=t.ai_id WHERE t.hash=? AND t.kind='refresh' "
                 "AND t.client_id=? AND a.revoked=0 AND t.expires>=?", (h(token), client_id, time.time()))
-            self.db.execute("DELETE FROM tokens WHERE hash=? AND kind='refresh'", (h(token),))
+            if row:
+                self.db.execute("DELETE FROM tokens WHERE hash=? AND kind='refresh' AND client_id=?", (h(token), client_id))
         return row["ai_id"] if row else None
 
     def revoke_token(self, token):
@@ -242,3 +253,4 @@ class Store:
         keys = list(fields)
         self.q("UPDATE auth_requests SET " + ",".join(k + "=?" for k in keys) + " WHERE id=?",
                [fields[k] for k in keys] + [req_id])
+

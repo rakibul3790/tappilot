@@ -21,12 +21,13 @@ class PhoneError(Exception):
 
 
 class _Pending:
-    __slots__ = ("future", "conn", "deadline")
+    __slots__ = ("future", "conn", "deadline", "ai_id")
 
-    def __init__(self, future, conn, deadline):
+    def __init__(self, future, conn, deadline, ai_id):
         self.future = future
         self.conn = conn
         self.deadline = deadline
+        self.ai_id = ai_id
 
 
 class PhoneHub:
@@ -103,6 +104,8 @@ class PhoneHub:
             msg = json.loads(text)
         except ValueError:
             return
+        if not isinstance(msg, dict):
+            return
         kind = msg.get("type")
         if kind == "result":
             entry = self.pending.get(str(msg.get("id")))
@@ -149,7 +152,7 @@ class PhoneHub:
         while self.ws is None and time.time() < end:
             await asyncio.sleep(0.1)
 
-    async def command(self, tool, args, ai, timeout):
+    async def command(self, tool, args, ai, timeout, authorized=None):
         await self._wait_reconnect()
         if self.ws is None:
             raise PhoneError("phone_offline", "The phone is offline. Ask the user to open the app and check the internet.")
@@ -163,9 +166,11 @@ class PhoneHub:
         try:
             if self.ws is None:
                 raise PhoneError("phone_offline", "The phone went offline.")
+            if authorized is not None and not authorized():
+                raise PhoneError("unauthorized", "AI access was revoked.")
             remaining = max(1.0, timeout - (loop.time() - start))
             future = loop.create_future()
-            entry = _Pending(future, self.conn, loop.time() + remaining)
+            entry = _Pending(future, self.conn, loop.time() + remaining, ai["id"])
             self.pending[cmd_id] = entry
             await self._send({"type": "cmd", "id": cmd_id, "tool": tool, "args": args,
                               "ai": {"id": ai["id"], "name": ai["name"]},
@@ -182,9 +187,29 @@ class PhoneHub:
                     return await asyncio.wait_for(asyncio.shield(future), left)
                 except asyncio.TimeoutError:
                     continue  # deadline may have been extended by an approval popup
+        except asyncio.CancelledError:
+            entry = self.pending.get(cmd_id)
+            if entry and entry.conn == self.conn and self.ws is not None:
+                try:
+                    await asyncio.wait_for(self._send({"type": "cancel", "id": cmd_id}), 2)
+                except Exception:
+                    pass
+            raise
         finally:
-            self.pending.pop(cmd_id, None)
+            entry = self.pending.pop(cmd_id, None)
+            if entry and not entry.future.done():
+                entry.future.cancel()
             self.busy.release()
+
+    async def cancel_ai(self, ai_id):
+        for cmd_id, entry in list(self.pending.items()):
+            if entry.ai_id == ai_id and entry.conn == self.conn and not entry.future.done():
+                try:
+                    await asyncio.wait_for(self._send({"type": "cancel", "id": cmd_id}), 2)
+                except Exception:
+                    pass
+                if not entry.future.done():
+                    entry.future.set_exception(PhoneError("unauthorized", "AI access was revoked."))
 
     async def ask_ai_approval(self, req_id, name, client_host, timeout=75):
         """Shows 'Allow <name>?' on the phone. Returns {'allow','name'} or None."""
@@ -199,3 +224,4 @@ class PhoneHub:
             return None
         finally:
             self.approvals.pop(req_id, None)
+

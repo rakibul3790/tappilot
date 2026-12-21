@@ -10,6 +10,39 @@ import java.util.concurrent.ConcurrentHashMap
 /** Reads the accessibility tree into a short element list with ids the AI can use. */
 object ScreenReader {
     private val nodes = ConcurrentHashMap<String, AccessibilityNodeInfo>()
+    private val revision = java.util.concurrent.atomic.AtomicLong()
+
+    fun allowedPackage(svc: PhoneAccessibilityService, pkg: String?): Boolean =
+        !pkg.isNullOrBlank() && pkg != svc.packageName && !Prefs.isBlocked(pkg) && Prefs.isAllowed(pkg)
+
+    fun requireTarget(svc: PhoneAccessibilityService, n: AccessibilityNodeInfo) {
+        if (!allowedPackage(svc, n.packageName?.toString())) throw CmdError("app_not_allowed", "This window is not available to AI.")
+        if (isSensitive(n)) throw CmdError("blocked_field", "Sensitive fields are not available to AI.")
+    }
+
+    /** Full-display pixels cannot be safely filtered by accessibility tree. Fail closed. */
+    fun mayCapture(svc: PhoneAccessibilityService): Boolean {
+        if (ModeManager.mode == Mode.OFF || DeviceInfo.isLocked(svc) || ApprovalOverlay.busy) return false
+        if (!allowedPackage(svc, svc.currentPackage())) return false
+        return try {
+            val windows = svc.windows.filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
+            if (windows.isEmpty()) return false
+            var visited = 0
+            fun safe(n: AccessibilityNodeInfo, depth: Int): Boolean {
+                if (depth > 60 || ++visited > 5000) return false
+                if (n.isVisibleToUser && isSensitive(n)) return false
+                for (i in 0 until n.childCount) {
+                    val child = n.getChild(i) ?: return false
+                    if (!safe(child, depth + 1)) return false
+                }
+                return true
+            }
+            windows.all { w ->
+                val root = w.root
+                root != null && allowedPackage(svc, root.packageName?.toString()) && safe(root, 0)
+            }
+        } catch (e: Exception) { false }
+    }
 
     /** Drop saved element ids (screen changed under us: lock, screen off, service restart). */
     fun forget() { nodes.clear(); cache = null }
@@ -24,7 +57,7 @@ object ScreenReader {
         val key = "$compact/$includeAll"
         val now = android.os.SystemClock.elapsedRealtime()
         val seq = PhoneAccessibilityService.eventSeq
-        cache?.let { c -> if (c.key == key && c.seq == seq && now - c.at < 300) return JSONObject(c.json.toString()).put("cached", true) }
+        // Do not reuse screen content across mutable application permissions.
         val out = if (compact) readCompact(svc, includeAll) else read(svc, includeAll)
         cache = Cached(key, seq, now, out)
         return out
@@ -32,6 +65,7 @@ object ScreenReader {
 
     private fun readCompact(svc: PhoneAccessibilityService, includeAll: Boolean): JSONObject {
         nodes.clear()
+        val readRevision = revision.incrementAndGet()
         val list = JSONArray()
         var count = 0
         var truncated = false
@@ -41,12 +75,12 @@ object ScreenReader {
             if (depth > 60) return
             if (!n.isVisibleToUser) return
             val text = textOf(n)
-            val desc = n.contentDescription?.toString()?.take(Config.MAX_TEXT) ?: ""
+            val desc = if (isSensitive(n)) "" else n.contentDescription?.toString()?.take(Config.MAX_TEXT) ?: ""
             val act = n.isClickable || n.isEditable || n.isScrollable || n.isCheckable
             if (act || text.isNotEmpty() || desc.isNotEmpty() || includeAll) {
                 n.getBoundsInScreen(rect)
                 if (!rect.isEmpty || includeAll) {
-                    val id = "e$count"
+                    val id = "e${readRevision}_$count"
                     count++
                     nodes[id] = n
                     val label = listOf(text, desc).filter { it.isNotEmpty() }.distinct().joinToString(" · ")
@@ -88,11 +122,11 @@ object ScreenReader {
             if (w.type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER) continue
             val root = w.root ?: continue
             val pkg = root.packageName?.toString()
-            if (pkg == svc.packageName || Prefs.isBlocked(pkg)) continue
+            if (!allowedPackage(svc, pkg)) continue
             out.add(root)
         }
         if (out.isEmpty()) svc.rootInActiveWindow?.let {
-            if (!Prefs.isBlocked(it.packageName?.toString())) out.add(it)
+            if (allowedPackage(svc, it.packageName?.toString())) out.add(it)
         }
         return out
     }
@@ -118,6 +152,7 @@ object ScreenReader {
     fun read(svc: PhoneAccessibilityService, includeAll: Boolean): JSONObject {
         cache = null
         nodes.clear()
+        val readRevision = revision.incrementAndGet()
         val list = JSONArray()
         var count = 0
         var truncated = false
@@ -128,10 +163,10 @@ object ScreenReader {
             if (depth > 60) return
             if (!n.isVisibleToUser) return
             val text = textOf(n)
-            val desc = n.contentDescription?.toString()?.take(Config.MAX_TEXT) ?: ""
+            val desc = if (isSensitive(n)) "" else n.contentDescription?.toString()?.take(Config.MAX_TEXT) ?: ""
             val interesting = text.isNotEmpty() || desc.isNotEmpty() || n.isClickable || n.isEditable || n.isScrollable
             if (interesting || includeAll) {
-                val id = "e$count"
+                val id = "e${readRevision}_$count"
                 count++
                 nodes[id] = n
                 n.getBoundsInScreen(rect)
@@ -173,7 +208,8 @@ object ScreenReader {
     fun node(id: String): AccessibilityNodeInfo {
         val n = nodes[id] ?: throw CmdError("unknown_element", "No element $id. Call get_screen again.")
         if (!n.refresh() || !n.isVisibleToUser) throw CmdError("stale_element", "Element $id is no longer on screen. Call get_screen again.")
-        if (Prefs.isBlocked(n.packageName?.toString())) throw CmdError("blocked_app", "That element is in a blocked app.")
+        val svc = PhoneAccessibilityService.instance ?: throw CmdError("unavailable", "Accessibility is disconnected.")
+        requireTarget(svc, n)
         return n
     }
 
@@ -190,7 +226,8 @@ object ScreenReader {
     }
 
     fun labelOf(n: AccessibilityNodeInfo): String {
-        val t = if (isSensitive(n)) "" else (n.text?.toString() ?: "")
+        if (isSensitive(n)) return ""
+        val t = n.text?.toString() ?: ""
         return listOf(t, n.contentDescription?.toString() ?: "").filter { it.isNotBlank() }.joinToString(" ")
     }
 
@@ -252,3 +289,4 @@ object ScreenReader {
     fun screenText(svc: PhoneAccessibilityService): String =
         allNodes(svc).joinToString("\n") { labelOf(it) }.lowercase()
 }
+

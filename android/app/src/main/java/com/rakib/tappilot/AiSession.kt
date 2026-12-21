@@ -26,6 +26,7 @@ object AiSession {
     @Volatile var aiName = "AI"
         private set
     /** After Hand back: the next action must read the screen first. */
+    @Volatile private var ownerId: String? = null
     @Volatile private var needsReread = false
     @Volatile private var lastCmdAt = 0L
 
@@ -66,12 +67,16 @@ object AiSession {
     }
 
     /** Called for every AI command that will touch the screen (Control mode). Any thread. */
-    fun commandStarting(svc: PhoneAccessibilityService, ai: String) {
+    fun commandStarting(svc: PhoneAccessibilityService, ai: String, aiId: String?) {
         lastCmdAt = SystemClock.elapsedRealtime()
-        if (state != State.IDLE) return
+        if (state != State.IDLE) {
+            requireOwner(aiId)
+            return
+        }
         val latch = java.util.concurrent.CountDownLatch(1)
         onMain {
             if (state == State.IDLE && ModeManager.mode == Mode.CONTROL) {
+                ownerId = aiId
                 aiName = ai
                 needsReread = false
                 TaskHistory.start(ai)
@@ -82,7 +87,12 @@ object AiSession {
             }
             latch.countDown()
         }
-        latch.await(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+        if (!latch.await(500, java.util.concurrent.TimeUnit.MILLISECONDS)) throw CmdError("busy", "Could not start the task.")
+        requireOwner(aiId)
+    }
+
+    fun requireOwner(aiId: String?) {
+        if (state != State.IDLE && ownerId != aiId) throw CmdError("busy", "Another AI owns this task.")
     }
 
     /**
@@ -111,7 +121,6 @@ object AiSession {
         }
         lastCmdAt = SystemClock.elapsedRealtime()
         if (isAction && needsReread) {
-            needsReread = false
             throw CmdError("screen_changed_by_user",
                 "The user used the phone and handed it back. Nothing was done. Read the screen again (get_screen) and go on with the task from what you see now.")
         }
@@ -163,8 +172,10 @@ object AiSession {
         if (state == State.IDLE) return@onMain
         main.removeCallbacks(idleCheck)
         needsReread = false
+        ownerId = null
         TaskHistory.end(reason, summary)
         set(State.IDLE)
+        Waker.reset()
         CursorOverlay.hideNow()
         ActivityLog.add(aiName, "session", "Task ended ($reason)", ActivityLog.Result.INFO)
     } }
@@ -173,3 +184,4 @@ object AiSession {
         ModeManager.addListener { if (ModeManager.mode != Mode.CONTROL) end("mode ${ModeManager.mode.wire}") }
     }
 }
+

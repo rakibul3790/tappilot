@@ -93,29 +93,10 @@ object AutoFix {
         val how = Actions.tapNode(svc, n)
         val recovered = ArrayList<String>()
         var changed = PhoneAccessibilityService.waitChange(m, if (on()) 600 else 400)
-        if (changed || !on() || important) return TapResult(how, changed, recovered)
-        val label = ScreenReader.labelOf(n)
-        if (ImportantDetector.hit(label) != null || pkg == "com.android.systemui" || Prefs.isBlocked(pkg)) return TapResult(how, false, recovered)
-        closePopup(svc, pkg)?.let {
-            recovered.add("closed_popup:$it")
-            Thread.sleep(250)
-        }
-        if (!n.refresh() || !n.isVisibleToUser) return TapResult(how, true, recovered)
-        val m2 = PhoneAccessibilityService.mark(pkg)
-        val r = Rect(); n.getBoundsInScreen(r)
-        val again = if (how == "click" || recovered.isNotEmpty()) {
-            if (recovered.isNotEmpty()) Actions.tapNode(svc, n).let { true }
-            else Actions.tapPoint(svc, r.centerX(), r.centerY())
-        } else {
-            ScreenReader.clickTarget(n)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
-        }
-        if (again) {
-            recovered.add("retap")
-            ActivityLog.add(Actions.aiName, "auto_fix", "Tapped \"${label.take(30)}\" again", ActivityLog.Result.OK)
-        }
-        changed = again && PhoneAccessibilityService.waitChange(m2, 600)
+        // An accepted click can have delayed or invisible effects. Never replay it automatically.
         return TapResult(how, changed, recovered)
     }
 
     class TapResult(val method: String, val changed: Boolean, val recovered: List<String>)
 }
+
