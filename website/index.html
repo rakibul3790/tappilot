@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#fbfaf8">
+<meta name="theme-color" content="#ffffff">
 <meta name="description" content="TapPilot connects your own Android device to an MCP-compatible AI assistant. Stay in control of access. Desktop support is planned.">
 <title>TapPilot — Your AI, beyond the chat.</title>
-<script>try{const t=localStorage.getItem('tappilot-theme');document.documentElement.dataset.theme=t==='dark'?'dark':'light'}catch(e){}document.documentElement.classList.add('js')</script>
+<script>document.documentElement.classList.add('js')</script>
 <style>
 :root{color-scheme:light;--bg:#fcfbfa;--surface:#fff;--panel:#f7f5f2;--ink:#171613;--muted:#6b6863;--line:#dedbd6;--accent:#d53c25;--accent-hover:#b82d19;--accent-soft:#fce8df;--glass:rgba(255,255,255,.82);--shadow:0 18px 45px #3a2d1b18;--paper1:#e7e0d5;--paper2:#fbf8f3;--paper3:#c6baaa;--serif:Georgia,"Times New Roman",serif;--sans:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif}
 [data-theme=dark]{color-scheme:dark;--bg:#171615;--surface:#21201e;--panel:#292724;--ink:#f5f1eb;--muted:#b9b1a6;--line:#3c3935;--accent:#f1644d;--accent-hover:#e74f37;--accent-soft:#422820;--glass:rgba(33,32,30,.86);--shadow:0 18px 45px #0006;--paper1:#473c35;--paper2:#756254;--paper3:#2e2622}
@@ -224,6 +224,22 @@ html[data-theme=light] .badge.beta{color:#ac321e}
 }
 @media(max-width:385px){#features .control-stage .phone{left:2%;min-width:132px}.credit{font-size:12px}.footgrid{column-gap:8px}}
 @media(prefers-reduced-motion:reduce){.platforms .platform:hover{transform:none!important}}
+
+html[data-theme=dark]{--bg:#10121a;--panel:#191d28;--surface:#222735;--ink:#f8f9fc;--muted:#c2c9d7;--line:#434b5e;--accent:#ff896f;--accent-hover:#ffa18c;--accent-soft:#492d30;--glass:#191d28f2;--shadow:0 16px 45px #04060e80}
+[data-theme=dark] :is(.stage .desktop,.control-stage .desktop,.phone){background:linear-gradient(140deg,#242938,#171b25);border-color:#535e72;box-shadow:0 0 0 1px #586175,0 18px 50px #040510a8}
+[data-theme=dark] :is(.app-main .request,.platform .os-icon,.pair-body,dialog){background:#272d3b;color:var(--ink)}
+[data-theme=dark] .side-row.active{background:#4b3031;color:#ffe1d8}
+[data-theme=dark] :is(.btn:not(.primary),.mock-button:not(.allow),.theme){background:#2b3140;color:var(--ink);border-color:#555e71}
+[data-theme=dark] .platform{background:linear-gradient(140deg,#252b39,#181c27)}
+[data-theme=dark] .badge:not(.beta){background:#303645;color:#e2e7f0}
+[data-theme=dark] .hero .lead{opacity:1;color:#d7dce6}
+[data-theme=dark] .ribbon{opacity:.48}
+[data-theme=dark] .end{background:linear-gradient(var(--bg),#191e2a)}
+html.theme-wipe,html.theme-wipe *{transition:none!important}
+html.theme-wipe::view-transition-old(root),html.theme-wipe::view-transition-new(root){animation:none;mix-blend-mode:normal}
+html.theme-wipe::view-transition-new(root){animation:spread .85s cubic-bezier(.54,.05,.18,1) both}
+@keyframes spread{from{clip-path:circle(0px at var(--origin))}to{clip-path:circle(var(--reach) at var(--origin))}}
+.curtain{position:fixed;inset:0;background:var(--bg);pointer-events:none;z-index:99999}
 </style>
 </head>
 <body>
@@ -266,8 +282,37 @@ html[data-theme=light] .badge.beta{color:#ac321e}
 <script>
 (()=>{'use strict';
 const root=document.documentElement, nav=document.getElementById('nav-shell'), menu=document.getElementById('menu'), theme=document.getElementById('theme');
-function updateTheme(){const dark=root.dataset.theme==='dark';theme.textContent=dark?'☀':'☾';theme.setAttribute('aria-label',dark?'Switch to light mode':'Switch to dark mode');document.querySelector('meta[name=theme-color]').content=dark?'#171615':'#ffffff'}
-updateTheme();theme.addEventListener('click',()=>{root.dataset.theme=root.dataset.theme==='dark'?'light':'dark';try{localStorage.setItem('tappilot-theme',root.dataset.theme)}catch(e){}updateTheme()});
+function updateTheme(){const dark=root.dataset.theme==='dark';theme.textContent=dark?'☀':'☾';theme.setAttribute('aria-label',dark?'Switch to light mode':'Switch to dark mode');document.querySelector('meta[name=theme-color]').content=dark?'#10121a':'#ffffff'}
+updateTheme();
+let switching=false;
+function applyTheme(mode){
+ root.dataset.theme=mode;updateTheme();satin();
+}
+theme.addEventListener('click',async()=>{
+ if(switching)return;
+ const mode=root.dataset.theme==='dark'?'light':'dark';
+ if(reduce.matches){applyTheme(mode);return}
+ switching=true;
+ const rect=theme.getBoundingClientRect();
+ const x=rect.left+rect.width/2,y=rect.top+rect.height/2;
+ root.style.setProperty('--origin',x+'px '+y+'px');
+ root.style.setProperty('--reach',Math.ceil(Math.hypot(Math.max(x,innerWidth-x),Math.max(y,innerHeight-y)))+3+'px');
+ try{
+ if(document.startViewTransition){
+ root.classList.add('theme-wipe');
+ const transition=document.startViewTransition(()=>applyTheme(mode));
+ await transition.finished;
+ }else{
+ const cover=document.createElement('div');cover.className='curtain';document.body.append(cover);
+ try{
+ await cover.animate([{opacity:0},{opacity:1}],{duration:260,fill:'forwards'}).finished;
+ applyTheme(mode);
+ await cover.animate([{opacity:1},{opacity:0}],{duration:430,easing:'ease-out',fill:'forwards'}).finished;
+ }finally{cover.remove()}
+ }
+ }catch{applyTheme(mode)}finally{root.classList.remove('theme-wipe');switching=false}
+});
+addEventListener('pageshow',e=>{if(e.persisted)applyTheme('light')});
 function closeMenu(){nav.classList.remove('open');menu.setAttribute('aria-expanded','false');menu.setAttribute('aria-label','Open navigation')}
 nav.addEventListener('focusin',()=>{if(nav.querySelector(':focus-visible'))nav.classList.remove('hidden')});menu.addEventListener('click',()=>{const open=nav.classList.toggle('open');nav.classList.remove('hidden');menu.setAttribute('aria-expanded',String(open));menu.setAttribute('aria-label',open?'Close navigation':'Open navigation')});nav.querySelectorAll('a').forEach(a=>a.addEventListener('click',closeMenu));document.addEventListener('keydown',e=>{if(e.key==='Escape')closeMenu()});
 const bar=nav.querySelector('.nav'),orb=nav.querySelector('.orb'),reduce=matchMedia('(prefers-reduced-motion: reduce)');
@@ -310,7 +355,7 @@ function satin(){
  sheet('M381 295 C687 199 696 -31 837 81 C935 159 1025 376 917 460 C821 526 822 263 579 407Z',634,148,924,366,[2,4,6,5,4,3,2,1,2,4,6]);
  sheet('M542 536 C647 380 858 465 915 328 C935 281 923 242 906 217 C1007 347 1018 492 763 560 C674 585 590 586 542 536Z',876,303,974,469,[1,2,3,5,6,4,3,5]);
 }
-satin();addEventListener('resize',satin);theme.addEventListener('click',satin);
+satin();addEventListener('resize',satin);
 
 if('IntersectionObserver'in window&&!matchMedia('(prefers-reduced-motion: reduce)').matches){const io=new IntersectionObserver(entries=>{entries.forEach(e=>{if(e.isIntersecting){e.target.classList.add('visible');io.unobserve(e.target)}})},{threshold:.04});document.querySelectorAll('.reveal').forEach(el=>io.observe(el))}else document.querySelectorAll('.reveal').forEach(el=>el.classList.add('visible'));
 let openDialog=null;document.querySelectorAll('[data-dialog]').forEach(a=>a.addEventListener('click',e=>{e.preventDefault();const id=a.dataset.dialog,d=document.getElementById(id);if(!d)return;if(openDialog&&openDialog.open)openDialog.close();d.showModal();openDialog=d}));document.querySelectorAll('dialog').forEach(d=>{d.querySelector('.close').addEventListener('click',()=>d.close());d.addEventListener('click',e=>{if(e.target===d){const r=d.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)d.close()}})});
@@ -423,5 +468,6 @@ loadStars();setInterval(loadStars,refresh);document.addEventListener('visibility
 </script>
 </body>
 </html>
+
 
 
