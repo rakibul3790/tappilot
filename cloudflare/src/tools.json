@@ -1,0 +1,578 @@
+[
+  {
+    "name": "device_status",
+    "tier": "view",
+    "description": "Phone status: online, mode (off/view/control), locked, screen on, battery, foreground app. Call this first.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "screenshot",
+    "tier": "view",
+    "description": "Picture of the current screen (resized JPEG). Secure screens such as banking apps show black.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "max_size": {
+          "type": "integer",
+          "minimum": 320,
+          "maximum": 1600,
+          "description": "Longest side in pixels (default 1080)."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "get_screen",
+    "tier": "view",
+    "description": "Elements on screen from the accessibility tree. Use their ids for tap/type. Password fields are hidden. mode=\"compact\" (default, small and fast): each element has id, t (text), b (bounds [l,t,r,b]) and flags c (clickable), e (editable), s (scrollable), k (checked). mode=\"full\": every field.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "compact",
+            "full"
+          ],
+          "description": "compact (default) or full."
+        },
+        "include_all": {
+          "type": "boolean",
+          "description": "Include elements without text (default false)."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "list_apps",
+    "tier": "view",
+    "description": "Installed apps that can be opened (name and package).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "tap",
+    "tier": "normal",
+    "description": "Tap an element by id from get_screen. Coordinates (x, y in screen pixels) only as a fallback. Check the screen again afterwards.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "element_id": {
+          "type": "string",
+          "description": "Element id from the latest get_screen (for example \"e12\")."
+        },
+        "x": {
+          "type": "integer"
+        },
+        "y": {
+          "type": "integer"
+        },
+        "intent": {
+          "type": "string",
+          "description": "Short plain reason for this step, shown to the user in the log and in approval popups."
+        },
+        "important": {
+          "type": "boolean",
+          "description": "Set true if this step sends, posts, deletes, installs, uninstalls, changes a setting, shares/uploads, or pays/buys. The user must approve it on the phone."
+        },
+        "next_step": {
+          "type": "string",
+          "description": "Short plain next step you plan after this one, shown on the phone's status island (for example \"Type the title\")."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "tap_text",
+    "tier": "normal",
+    "description": "Find visible text (or content description) and tap it. Prefers exact, clickable matches.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Which match to tap if there are several (default 0)."
+        },
+        "intent": {
+          "type": "string",
+          "description": "Short plain reason for this step, shown to the user in the log and in approval popups."
+        },
+        "important": {
+          "type": "boolean",
+          "description": "Set true if this step sends, posts, deletes, installs, uninstalls, changes a setting, shares/uploads, or pays/buys. The user must approve it on the phone."
+        },
+        "next_step": {
+          "type": "string",
+          "description": "Short plain next step you plan after this one, shown on the phone's status island (for example \"Type the title\")."
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "long_press",
+    "tier": "normal",
+    "description": "Long press an element by id, or x/y as a fallback.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "element_id": {
+          "type": "string",
+          "description": "Element id from the latest get_screen (for example \"e12\")."
+        },
+        "x": {
+          "type": "integer"
+        },
+        "y": {
+          "type": "integer"
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 300,
+          "maximum": 3000
+        },
+        "intent": {
+          "type": "string",
+          "description": "Short plain reason for this step, shown to the user in the log and in approval popups."
+        },
+        "important": {
+          "type": "boolean",
+          "description": "Set true if this step sends, posts, deletes, installs, uninstalls, changes a setting, shares/uploads, or pays/buys. The user must approve it on the phone."
+        },
+        "next_step": {
+          "type": "string",
+          "description": "Short plain next step you plan after this one, shown on the phone's status island (for example \"Type the title\")."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "swipe",
+    "tier": "normal",
+    "description": "Swipe from (x1,y1) to (x2,y2) in screen pixels.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "x1": {
+          "type": "integer"
+        },
+        "y1": {
+          "type": "integer"
+        },
+        "x2": {
+          "type": "integer"
+        },
+        "y2": {
+          "type": "integer"
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 50,
+          "maximum": 3000
+        },
+        "intent": {
+          "type": "string",
+          "description": "Short plain reason for this step, shown to the user in the log and in approval popups."
+        },
+        "important": {
+          "type": "boolean",
+          "description": "Set true if this step sends, posts, deletes, installs, uninstalls, changes a setting, shares/uploads, or pays/buys. The user must approve it on the phone."
+        },
+        "next_step": {
+          "type": "string",
+          "description": "Short plain next step you plan after this one, shown on the phone's status island (for example \"Type the title\")."
+        }
+      },
+      "required": [
+        "x1",
+        "y1",
+        "x2",
+        "y2"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "scroll",
+    "tier": "normal",
+    "description": "Scroll the screen or a scrollable element. direction = up, down, left or right (direction of content movement you want to see: down shows more below).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "direction": {
+          "type": "string",
+          "enum": [
+            "up",
+            "down",
+            "left",
+            "right"
+          ]
+        },
+        "element_id": {
+          "type": "string",
+          "description": "Element id from the latest get_screen (for example \"e12\")."
+        },
+        "intent": {
+          "type": "string",
+          "description": "Short plain reason for this step, shown to the user in the log and in approval popups."
+        },
+        "important": {
+          "type": "boolean",
+          "description": "Set true if this step sends, posts, deletes, installs, uninstalls, changes a setting, shares/uploads, or pays/buys. The user must approve it on the phone."
+        },
+        "next_step": {
+          "type": "string",
+          "description": "Short plain next step you plan after this one, shown on the phone's status island (for example \"Type the title\")."
+        }
+      },
+      "required": [
+        "direction"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "type_text",
+    "tier": "normal",
+    "description": "Type text into an input (element id, or the focused input). clear=true replaces existing text. Never use for passwords, PINs or OTPs (blocked).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "element_id": {
+          "type": "string",
+          "description": "Element id from the latest get_screen (for example \"e12\")."
+        },
+        "clear": {
+          "type": "boolean"
+        },
+        "intent": {
+          "type": "string",
+          "description": "Short plain reason for this step, shown to the user in the log and in approval popups."
+        },
+        "important": {
+          "type": "boolean",
+          "description": "Set true if this step sends, posts, deletes, installs, uninstalls, changes a setting, shares/uploads, or pays/buys. The user must approve it on the phone."
+        },
+        "next_step": {
+          "type": "string",
+          "description": "Short plain next step you plan after this one, shown on the phone's status island (for example \"Type the title\")."
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "press_key",
+    "tier": "normal",
+    "description": "Press a system key: back, home, recents, notifications, quick_settings, or enter (submit the focused input).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "enum": [
+            "back",
+            "home",
+            "recents",
+            "notifications",
+            "quick_settings",
+            "enter"
+          ]
+        },
+        "intent": {
+          "type": "string",
+          "description": "Short plain reason for this step, shown to the user in the log and in approval popups."
+        },
+        "important": {
+          "type": "boolean",
+          "description": "Set true if this step sends, posts, deletes, installs, uninstalls, changes a setting, shares/uploads, or pays/buys. The user must approve it on the phone."
+        },
+        "next_step": {
+          "type": "string",
+          "description": "Short plain next step you plan after this one, shown on the phone's status island (for example \"Type the title\")."
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "open_app",
+    "tier": "normal",
+    "description": "Open an app by its name (as shown on the phone) or package name.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "intent": {
+          "type": "string",
+          "description": "Short plain reason for this step, shown to the user in the log and in approval popups."
+        },
+        "important": {
+          "type": "boolean",
+          "description": "Set true if this step sends, posts, deletes, installs, uninstalls, changes a setting, shares/uploads, or pays/buys. The user must approve it on the phone."
+        },
+        "next_step": {
+          "type": "string",
+          "description": "Short plain next step you plan after this one, shown on the phone's status island (for example \"Type the title\")."
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "open_url",
+    "tier": "normal",
+    "description": "Open an http(s) link in the phone's browser.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "intent": {
+          "type": "string",
+          "description": "Short plain reason for this step, shown to the user in the log and in approval popups."
+        },
+        "important": {
+          "type": "boolean",
+          "description": "Set true if this step sends, posts, deletes, installs, uninstalls, changes a setting, shares/uploads, or pays/buys. The user must approve it on the phone."
+        },
+        "next_step": {
+          "type": "string",
+          "description": "Short plain next step you plan after this one, shown on the phone's status island (for example \"Type the title\")."
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "wait_for_text",
+    "tier": "view",
+    "description": "Wait until some text appears on screen (or gone=true: disappears). Returns found true/false.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "timeout_s": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30
+        },
+        "gone": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "finish_task",
+    "tier": "view",
+    "description": "Call this once, when the user's whole command is fully done (not between steps). The phone hides the AI cursor and button and gives the screen back to the user. A new command later starts a new task.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "summary": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "One short plain line of what was done, shown on the phone."
+        },
+        "intent": {
+          "type": "string",
+          "description": "Short plain reason for this step, shown to the user in the log and in approval popups."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "run_steps",
+    "tier": "normal",
+    "description": "Run up to 10 actions in one call, in order, to save time (for example tap a box, type, press enter). Allowed tools: tap, tap_text, long_press, swipe, scroll, type_text, press_key, open_app, wait_for_text. Each step is {tool, args} with the same args as that tool. Every step still gets the phone's normal checks; a step with important=true waits for the user's approval. Stops at the first failed step (stop_on_error, default true). Max 30 seconds in total. Returns done, results per step, and stopped_at/reason if it stopped early. Read the screen again afterwards.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "properties": {
+              "tool": {
+                "type": "string",
+                "enum": [
+                  "tap",
+                  "tap_text",
+                  "long_press",
+                  "swipe",
+                  "scroll",
+                  "type_text",
+                  "press_key",
+                  "open_app",
+                  "wait_for_text"
+                ]
+              },
+              "args": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "tool"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "stop_on_error": {
+          "type": "boolean"
+        },
+        "intent": {
+          "type": "string",
+          "description": "Short plain reason for this step, shown to the user in the log and in approval popups."
+        }
+      },
+      "required": [
+        "steps"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "wake_phone",
+    "tier": "normal",
+    "description": "Turn the screen on when it is off or locked. A swipe-only lock may be dismissed. With a PIN, pattern, password or fingerprint lock, the phone asks the user to unlock and you wait up to wait_unlock_s seconds; you never unlock it yourself. Returns screen_on, locked, secure_lock, unlocked_by_user. Fails with not_allowed if the user has not turned this on in the app.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "wait_unlock_s": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 60,
+          "description": "How long to wait for the user to unlock (default 30)."
+        },
+        "intent": {
+          "type": "string",
+          "description": "Short plain reason for this step, shown to the user in the log and in approval popups."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "lock_phone",
+    "tier": "normal",
+    "description": "Lock the phone (screen off). Use only when the user asks.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "intent": {
+          "type": "string",
+          "description": "Short plain reason for this step, shown to the user in the log and in approval popups."
+        },
+        "important": {
+          "type": "boolean",
+          "description": "Set true if this step sends, posts, deletes, installs, uninstalls, changes a setting, shares/uploads, or pays/buys. The user must approve it on the phone."
+        },
+        "next_step": {
+          "type": "string",
+          "description": "Short plain next step you plan after this one, shown on the phone's status island (for example \"Type the title\")."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "keep_screen_on",
+    "tier": "normal",
+    "description": "Keep the screen from turning off during a long task (on=true), or let it sleep again (on=false). It also stops when the task finishes, is paused or the user takes control.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "on": {
+          "type": "boolean"
+        },
+        "intent": {
+          "type": "string",
+          "description": "Short plain reason for this step, shown to the user in the log and in approval popups."
+        },
+        "important": {
+          "type": "boolean",
+          "description": "Set true if this step sends, posts, deletes, installs, uninstalls, changes a setting, shares/uploads, or pays/buys. The user must approve it on the phone."
+        },
+        "next_step": {
+          "type": "string",
+          "description": "Short plain next step you plan after this one, shown on the phone's status island (for example \"Type the title\")."
+        }
+      },
+      "required": [
+        "on"
+      ],
+      "additionalProperties": false
+    }
+  }
+]

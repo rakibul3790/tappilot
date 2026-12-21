@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="TapPilot is an Android-to-MCP bridge that lets you connect your own device to a compatible AI assistant with visible controls and permission checks.">
+  <meta name="theme-color" content="#111714">
+  <meta property="og:title" content="TapPilot — Your AI, your Android">
+  <meta property="og:description" content="Connect your Android to a compatible AI assistant. You decide what it can see and do.">
+  <title>TapPilot — Your AI, your Android</title>
+  <link rel="stylesheet" href="assets/style.css">
+  <link rel="icon" href="assets/icon.png" type="image/png">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="nav"><div class="wrap nav-inner">
+  <a class="brand" href="#top" aria-label="TapPilot home"><span class="brand-icon" aria-hidden="true"><span></span></span>TapPilot</a>
+  <nav aria-label="Main navigation"><a href="#how">How it works</a><a href="#control">Safety</a><a href="setup.html">Docs</a><a href="https://github.com/rakibul3790/tappilot" target="_blank" rel="noopener">GitHub ↗</a></nav>
+  <a class="nav-cta" href="#download">Get TapPilot <span>↗</span></a>
+</div></header>
+<main id="main">
+<section class="hero" id="top"><div class="wrap hero-grid">
+  <div class="hero-copy">
+    <div class="status"><span></span> Android · MCP · Owner-controlled</div>
+    <h1>Your AI.<br>Your Android.<br><em>Your call.</em></h1>
+    <p>Give a compatible AI assistant a way to interact with your own phone. See what it is doing, approve important actions and stop it whenever you want.</p>
+    <div class="actions"><a class="button primary" href="#download">Get TapPilot <span>↓</span></a><a class="button quiet" href="#how">See how it works <span>↗</span></a></div>
+    <p class="small">No root required. Android 11+ · Open-source development</p>
+  </div>
+  <div class="hero-art" aria-label="Illustration of a phone owner controlling an AI connection. Not a live app.">
+    <div class="art-grid"></div><div class="halo"></div>
+    <div class="terminal"><div class="terminal-head"><span class="dot"></span> AI assistant <span class="muted">MCP</span></div><div class="bubble">Open my calculator.</div><div class="terminal-row"><span class="dot green"></span> Awaiting owner permission</div><div class="terminal-foot">Owner-controlled session</div></div>
+    <div class="wire"><span></span></div>
+    <div class="phone"><div class="phone-screen"><div class="phone-top"><span>9:41</span><span>● ▰</span></div><div class="phone-brand"><span class="brand-icon mini"><span></span></span> TapPilot</div><div class="phone-title">You're in control.</div><div class="phone-caption">Choose how AI can interact.</div><div class="phone-card"><div class="phone-label">ACCESS MODE</div><div class="phone-mode"><span>Off</span><span>View</span><span class="chosen">Control</span></div><div class="phone-row"><span class="dot green"></span> Connected</div></div><div class="phone-card permission"><div class="phone-label">IMPORTANT ACTION</div><div>Allow this action?</div><div class="phone-caption">Review before proceeding.</div><div class="phone-mode"><span>Deny</span><span class="chosen">Allow</span></div></div><div class="stop-demo">■ &nbsp; Stop now</div><div class="phone-bottom"></div></div></div>
+    <div class="art-note"><span class="dot green"></span> Owner approval <small>ILLUSTRATION</small></div>
+  </div>
+</div></section>
+<section class="strip"><div class="wrap strip-inner"><div><b>19</b><span>MCP tools in the existing app</span></div><div><b>3</b><span>Access modes</span></div><div><b>1</b><span>Device owner in control</span></div></div></section>
+<section class="section wrap" id="how"><div class="section-head"><span class="eyebrow">Getting started</span><h2>Connect in three steps.</h2><p>Use an existing self-hosted relay today. The managed Cloud Connect path is being prepared in a private beta.</p></div>
+<div class="steps"><article><span class="number">01</span><div class="step-icon">↓</div><h3>Install TapPilot</h3><p>Download the Android APK from the official GitHub release. Review its permissions before enabling accessibility.</p></article><article><span class="number">02</span><div class="step-icon">↔</div><h3>Pair your phone</h3><p>Enter your own HTTPS relay URL and one-time setup code. Cloud beta invitations use the same pairing flow.</p></article><article><span class="number">03</span><div class="step-icon">✓</div><h3>Choose access</h3><p>Connect an MCP-capable AI client, approve it on your phone, and choose Off, View only or Control.</p></article></div><a class="text-link" href="setup.html">Read the installation guide ↗</a></section>
+<section class="section safety" id="control"><div class="wrap safety-grid"><div class="section-head"><span class="eyebrow">Built around consent</span><h2>AI access should never mean giving up control.</h2><p>TapPilot's revised access checks are being tested. The owner decides whether a session is allowed and can revoke connected clients.</p><a class="text-link" href="privacy.html">Read safety and data handling ↗</a></div><div class="policy-list"><div><span class="policy-icon">◉</span><div><h3>Off / View / Control</h3><p>Choose how much access to grant. Off is the default on restart.</p></div></div><div><span class="policy-icon">✓</span><div><h3>Important actions</h3><p>Review visible approval prompts for sensitive actions. Never approve an unexpected request.</p></div></div><div><span class="policy-icon">■</span><div><h3>Stop and revoke</h3><p>Stop a session on the phone and remove individual AI connections.</p></div></div><div><span class="policy-icon">◇</span><div><h3>Privacy boundaries</h3><p>Blocked apps and sensitive fields are restricted. Screen protection is not a guarantee against every possible exposure.</p></div></div></div></div></section>
+<section class="section wrap" id="download">
+ <div class="download-panel"><div><span class="eyebrow">Android application</span><h2>Start with the right release.</h2><p>The current public APK is v1.5.0. The security-hardened v1.5.1 and Cloud Connect are in development; wait for the reviewed release before exposing real devices to the new cloud backend.</p><div class="actions"><a class="button primary" href="https://github.com/rakibul3790/tappilot/releases">View official releases ↗</a><a class="button quiet" href="setup.html">Installation guide ↗</a></div><p class="small">This preview does not publish or distribute a new APK.</p></div><div class="download-aside"><div class="apk-mark"><span>↓</span> APK</div><div><strong>TapPilot</strong><span>Android 11 or newer</span></div><div class="release-status"><span class="dot"></span> v1.5.1 · Development build</div></div></div>
+</section>
+<section class="section wrap faq" id="faq"><div class="section-head"><span class="eyebrow">Questions</span><h2>Good to know.</h2></div><div class="faq-list">
+<details><summary>Do I need a VPS?</summary><p>The current public version uses a self-hosted relay. The planned Cloud Connect beta runs on managed infrastructure, without requiring a personal VPS or an always-on PC. Availability is not yet public.</p></details>
+<details><summary>Which assistants can connect?</summary><p>Compatible MCP clients that support the available transport and authentication method. The Cloud beta's actual ChatGPT and Claude integrations must be tested before compatibility is advertised.</p></details>
+<details><summary>Can an AI unlock my phone?</summary><p>No secure lock bypass is supported. If wake is allowed, the phone owner must complete secure unlocking themselves.</p></details>
+<details><summary>Does TapPilot store screenshots?</summary><p>The current app can optionally save local step pictures. Requested screenshots are returned through the relay to the connected AI. Turn off step pictures and avoid sensitive screens if you do not want images recorded.</p></details>
+<details><summary>Is the app free?</summary><p>The source repository is available on GitHub. Cloud Connect is being developed for a limited free-tier beta. A license and public launch policy must be finalized before the new release.</p></details>
+</div></section>
+</main>
+<footer><div class="wrap footer"><a class="brand" href="#top"><span class="brand-icon"><span></span></span>TapPilot</a><span>Built for owner-controlled automation.</span><div><a href="setup.html">Docs</a><a href="privacy.html">Privacy</a><a href="https://github.com/rakibul3790/tappilot">GitHub</a></div></div></footer>
+</body></html>

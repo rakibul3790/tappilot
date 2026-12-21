@@ -132,15 +132,15 @@ object Prefs {
     /** "all" = every app except blocked ones, "pick" = only apps in [allowedApps]. */
     var appsMode: String
         get() = sp.getString("apps_mode", "all") ?: "all"
-        set(v) = sp.edit().putString("apps_mode", v).apply()
+        set(v) { sp.edit().putString("apps_mode", v).apply(); ScreenReader.forget(); CommandExecutor.denyPending() }
 
     var allowedApps: Set<String>
         get() = sp.getStringSet("allowed", null)?.toSet() ?: emptySet()
-        set(v) = sp.edit().putStringSet("allowed", v.toSet()).apply()
+        set(v) { sp.edit().putStringSet("allowed", v.toSet()).apply(); ScreenReader.forget(); CommandExecutor.denyPending() }
 
     var blockedApps: Set<String>
         get() = sp.getStringSet("blocked", null)?.toSet() ?: Config.DEFAULT_BLOCKED.toSet()
-        set(v) = sp.edit().putStringSet("blocked", v.toSet()).apply()
+        set(v) { sp.edit().putStringSet("blocked", v.toSet()).apply(); ScreenReader.forget(); CommandExecutor.denyPending() }
 
     fun isBlocked(pkg: String?): Boolean {
         if (pkg.isNullOrEmpty()) return false

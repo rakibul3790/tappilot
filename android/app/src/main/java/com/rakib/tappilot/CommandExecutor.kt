@@ -22,12 +22,12 @@ object CommandExecutor {
     /** Called immediately before an Android side effect; cancellation is cooperative. */
     fun checkActive() {
         val p = permit.get() ?: return
-        if (epoch.get() != p.epoch || cancelled.contains(p.id))
+        if (!RelayService.connected || epoch.get() != p.epoch || cancelled.contains(p.id))
             throw CmdError("cancelled", "The command was cancelled.")
         if (ModeManager.mode == Mode.OFF) throw CmdError("mode_off", "Control is off.")
         if (p.control && (ModeManager.mode != Mode.CONTROL || Prefs.aiMode(p.aiId) == "view"))
             throw CmdError("view_only", "Control is not authorized.")
-        if (p.control && AiSession.state in setOf(AiSession.State.PAUSED, AiSession.State.USER))
+        if (AiSession.state in setOf(AiSession.State.PAUSED, AiSession.State.USER))
             throw CmdError("paused_by_user", "The user paused or took control.")
     }
 

@@ -46,7 +46,7 @@ object StepShots {
         save(ts, full)
     }
 
-    private fun mustHide(svc: PhoneAccessibilityService): Boolean = !ScreenReader.mayCapture(svc)
+    private fun mustHide(svc: PhoneAccessibilityService): Boolean = ModeManager.mode != Mode.CONTROL || !ScreenReader.mayCapture(svc)
 
     /** A protected screen (FLAG_SECURE) comes back black. */
     private fun isBlack(b: Bitmap): Boolean {

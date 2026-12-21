@@ -1530,7 +1530,14 @@ class MainActivity : Activity() {
         val lr = Ui.row(this).apply { setPadding(dp(2), dp(24), 0, 0) }
         lr.addView(Ui.logo(this, 52), LinearLayout.LayoutParams(dp(52), dp(52)))
         content.addView(lr)
-        title("Pair this phone", "Use the setup code from your server (valid 10 minutes, one time).")
+        title("Pair this phone", "Connect with a private Cloud beta invitation or your own relay.")
+        val guide = Ui.card(this)
+        guide.addView(Ui.text(this, "Cloud Connect (beta)", 15f, pal.t1, bold = true))
+        guide.addView(Ui.text(this, "Enter the full private relay URL and one-time code from your invitation. No PC or personal VPS is needed for an active cloud relay.", 12.5f, pal.t2))
+        guide.addView(Ui.divider(this))
+        guide.addView(Ui.text(this, "Self-hosted", 15f, pal.t1, bold = true))
+        guide.addView(Ui.text(this, "Enter the HTTPS address of your own server and its setup code. Your existing link continues to work.", 12.5f, pal.t2))
+        add(guide, 8)
         val c = Ui.card(this)
         c.addView(Ui.text(this, "Relay address", 12.5f, pal.t2))
         val relay = Ui.input(this, Config.DEFAULT_RELAY).apply { setText(Prefs.relayUrl.ifEmpty { Config.DEFAULT_RELAY }) }
@@ -1543,9 +1550,10 @@ class MainActivity : Activity() {
         val btn = Ui.button(this, "Pair", "primary") {}
         btn.setOnClickListener {
             val url = relay.text.toString().trim().trimEnd('/')
-            val digits = code.text.toString().filter { it.isDigit() }
+            val digits = code.text.toString().filter { it in '0'..'9' }
+            val uri = try { java.net.URI(url) } catch (e: Exception) { null }
             when {
-                !url.startsWith("https://") -> msg.text = "The address must start with https://"
+                uri == null || uri.scheme != "https" || uri.host.isNullOrBlank() || uri.rawUserInfo != null || uri.rawQuery != null || uri.rawFragment != null -> msg.text = "Enter a valid HTTPS relay address without a query or fragment."
                 url.contains("example.com") -> msg.text = "Put your own relay address here."
                 digits.length != 6 -> msg.text = "The setup code has 6 digits."
                 else -> {
@@ -1578,6 +1586,7 @@ class MainActivity : Activity() {
                     val json = try { JSONObject(text) } catch (e: Exception) { JSONObject() }
                     when {
                         res.isSuccessful && json.optString("token").isNotEmpty() -> {
+                            ModeManager.set(Mode.OFF, "paired")
                             SecureStore.saveToken(json.getString("token"))
                             Prefs.relayUrl = url
                             Prefs.mcpUrl = json.optString("mcp_url")
@@ -1598,3 +1607,4 @@ class MainActivity : Activity() {
         }.start()
     }
 }
+

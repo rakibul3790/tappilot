@@ -292,7 +292,8 @@ def build_router(settings, store, hub, fetcher=None, client_ip=lambda r: "?"):
     async def _ask_phone(req_id, req):
         host = urlparse(req["params"]["redirect_uri"]).hostname or ""
         answer = await hub.ask_ai_approval(req_id, req["client_name"], host)
-        if not answer or not answer["allow"]:
+        # A stale approval cannot authorize against a newly paired phone.
+        if store.auth_request(req_id) is None or not store.device() or not answer or not answer["allow"]:
             store.update_auth_request(req_id, state="denied", redirect=_deny_url(req))
             return
         p = req["params"]
@@ -363,3 +364,4 @@ def build_router(settings, store, hub, fetcher=None, client_ip=lambda r: "?"):
         return JSONResponse({})
 
     return router
+

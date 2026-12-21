@@ -55,6 +55,9 @@ class PhoneHub:
         self.connected_at = time.time()
         self.state = {}
         if old is not None:
+            for fut in self.approvals.values():
+                if not fut.done():
+                    fut.set_result(None)
             self._fail_conn(self.conn - 1, "phone_offline", "The phone reconnected; the command was dropped.")
             try:
                 await old.close(code=4000)
