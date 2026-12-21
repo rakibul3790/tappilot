@@ -1,5 +1,6 @@
 package com.rakib.tappilot
 
+import android.os.SystemClock
 import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.CopyOnWriteArrayList
@@ -15,14 +16,19 @@ enum class Mode(val wire: String, val label: String) {
  * the phone is always back to Off.
  */
 object ModeManager {
-    @Volatile
-    var mode: Mode = Mode.OFF
-        private set
+    // Handler deadlines exclude deep sleep. Authorize against elapsed time on
+    // every read, even before the main thread processes its first wake-up event.
+    private data class Grant(val granted: Mode, val until: Long)
+    @Volatile private var grant = Grant(Mode.OFF, 0L)
+    val mode: Mode
+        get() {
+            val observed = grant
+            if (observed.until == 0L || SystemClock.elapsedRealtime() < observed.until) return observed.granted
+            main.post { if (grant === observed) set(Mode.OFF, "auto-off") }
+            return Mode.OFF
+        }
 
-    /** Wall-clock time when the mode turns itself off, 0 = never / already off. */
-    @Volatile
-    var offAt: Long = 0L
-        private set
+    fun remainingMs(): Long = (grant.until - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
 
     private val main = Handler(Looper.getMainLooper())
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
@@ -30,14 +36,14 @@ object ModeManager {
 
     fun set(newMode: Mode, reason: String = "you") {
         val change = Runnable {
-            val old = mode
-            mode = newMode
+            val old = grant.granted
             main.removeCallbacks(autoOff)
             val mins = Prefs.autoOffMinutes
-            offAt = if (newMode != Mode.OFF && mins > 0) {
+            val deadline = if (newMode != Mode.OFF && mins > 0) {
                 main.postDelayed(autoOff, mins * 60_000L)
-                System.currentTimeMillis() + mins * 60_000L
+                SystemClock.elapsedRealtime() + mins * 60_000L
             } else 0L
+            grant = Grant(newMode, deadline)
             if (newMode == Mode.OFF || (old == Mode.CONTROL && newMode != Mode.CONTROL)) CommandExecutor.denyPending()
             if (old != newMode) ActivityLog.add(null, "mode", "${newMode.label} ($reason)", ActivityLog.Result.INFO)
             for (l in listeners) l()

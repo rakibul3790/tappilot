@@ -49,8 +49,8 @@ object Notifications {
             .setOngoing(true)
             .setContentIntent(openApp(ctx))
             .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
-        if (ModeManager.offAt > 0) {
-            val mins = ((ModeManager.offAt - System.currentTimeMillis()) / 60_000L).coerceAtLeast(0) + 1
+        ModeManager.remainingMs().takeIf { it > 0 }?.let { remaining ->
+            val mins = (remaining + 59_999L) / 60_000L
             b.setSubText("Turns off in $mins min")
         }
         if (mode != Mode.OFF) {
@@ -90,3 +90,4 @@ object Notifications {
         ctx.getSystemService(NotificationManager::class.java)!!.cancel(ID_AI_APPROVAL)
     }
 }
+

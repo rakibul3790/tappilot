@@ -63,7 +63,8 @@ object DeviceInfo {
             if (Prefs.isBlocked(pkg)) o.put("foreground_app", JSONObject().put("blocked", true))
             else o.put("foreground_app", JSONObject().put("package", pkg).put("name", appLabel(ctx, pkg)))
         }
-        if (ModeManager.offAt > 0) o.put("auto_off_in_s", ((ModeManager.offAt - System.currentTimeMillis()) / 1000).coerceAtLeast(0))
+        ModeManager.remainingMs().takeIf { it > 0 }?.let { o.put("auto_off_in_s", (it + 999L) / 1000L) }
         return o
     }
 }
+

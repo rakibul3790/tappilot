@@ -69,6 +69,9 @@ import java.util.concurrent.TimeUnit
 class MainActivity : Activity() {
 
     companion object {
+        // Main-thread only. A rotation must not submit the same invitation twice.
+        private var pairing = false
+        private var pairingResult: ((String?) -> Unit)? = null
         private const val REQ_CURSOR = 41
         /** Cursor colors in Settings. 0 = Auto (each AI's own color). */
         val CURSOR_COLORS = listOf(0, 0xFFD97757.toInt(), 0xFF2B44D6.toInt(), 0xFF30A46C.toInt(), 0xFF8E4EC6.toInt(),
@@ -81,6 +84,11 @@ class MainActivity : Activity() {
     private lateinit var nav: LinearLayout
     private var tab = "home"
     private val handler = Handler(Looper.getMainLooper())
+    private var pairingButton: TextView? = null
+    private var pairingMessage: TextView? = null
+    private var pairingVisible = false
+    private var listRevision = 0L
+    private var unpairing = false
     private var aiCode: String? = null
     private var aiCodeUntil = 0L
     private var aiList: JSONArray? = null
@@ -88,11 +96,22 @@ class MainActivity : Activity() {
     private var apps: List<Pair<String, String>>? = null
     private lateinit var pal: Palette
 
+    private val linkRefresher: () -> Unit = {
+        if (!SecureStore.hasToken()) render()
+        else if (tab == "connect") {
+            if (RelayService.connected) loadAis() else {
+                listRevision++
+                aiList = null
+                aiListError = "Offline. Reconnecting…"
+                render()
+            }
+        } else if (tab == "home") render()
+    }
     private val refresher: () -> Unit = { if (tab == "home" || tab == "activity") render() }
     private val taskRefresher: () -> Unit = { handler.post { if (tab == "home") render() } }
     private val ticker = object : Runnable {
         override fun run() {
-            if (tab == "home" || (tab == "connect" && aiCode != null)) render()
+            if (!pairingVisible && (tab == "home" || (tab == "connect" && aiCode != null))) render()
             handler.postDelayed(this, if (tab == "connect") 1000L else 15_000L)
         }
     }
@@ -140,19 +159,31 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (Ui.resolve(this).dark != pal.dark) { recreate(); return }
+        pairingResult = { error ->
+            if (error == null) {
+                tab = "home"
+                RelayService.start(applicationContext)
+                render()
+            } else if (pairingVisible) {
+                pairingButton?.apply { isEnabled = true; text = "Pair" }
+                pairingMessage?.text = error
+            }
+        }
+        if (pairingVisible && !pairing) pairingButton?.apply { isEnabled = true; text = "Pair" }
         ModeManager.addListener(refresher)
-        RelayService.addListener(refresher)
+        RelayService.addListener(linkRefresher)
         ActivityLog.addListener(refresher)
         TaskHistory.addListener(taskRefresher)
         if (SecureStore.hasToken()) RelayService.start(this)
-        handler.post(ticker)
-        if (tab == "connect" && aiList == null) loadAis()
+        handler.postDelayed(ticker, 1000L)
+        if (tab == "connect" && SecureStore.hasToken()) loadAis()
         render()
     }
 
     override fun onPause() {
+        pairingResult = null
         ModeManager.removeListener(refresher)
-        RelayService.removeListener(refresher)
+        RelayService.removeListener(linkRefresher)
         ActivityLog.removeListener(refresher)
         TaskHistory.removeListener(taskRefresher)
         handler.removeCallbacks(ticker)
@@ -168,12 +199,24 @@ class MainActivity : Activity() {
 
     // ---------------- layout ----------------
     private fun render() {
+        if (isFinishing || isDestroyed) return
+        val paired = SecureStore.hasToken()
+        if (!paired && pairingVisible) return
         content.removeAllViews()
-        if (!SecureStore.hasToken()) {
+        pairingVisible = !paired
+        if (!paired) {
+            aiCode = null
+            aiCodeUntil = 0L
+            aiList = null
+            aiListError = null
+            listRevision++
+            tab = "home"
             nav.visibility = View.GONE
             pairScreen()
             return
         }
+        pairingButton = null
+        pairingMessage = null
         nav.visibility = View.VISIBLE
         buildNav()
         when (tab) {
@@ -187,6 +230,8 @@ class MainActivity : Activity() {
 
     private fun go(t: String) {
         tab = t
+        handler.removeCallbacks(ticker)
+        handler.postDelayed(ticker, 1000L)
         if (t == "connect") loadAis()
         scroll.scrollTo(0, 0)
         render()
@@ -273,8 +318,8 @@ class MainActivity : Activity() {
         val mc = Ui.card(this).apply { setPadding(dp(18), dp(18), dp(18), dp(16)) }
         val top = Ui.row(this)
         top.addView(Ui.caps(this, "Mode"), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        if (ModeManager.offAt > 0) {
-            val left = ((ModeManager.offAt - System.currentTimeMillis()) / 60_000).coerceAtLeast(0) + 1
+        ModeManager.remainingMs().takeIf { it > 0 }?.let { remaining ->
+            val left = (remaining + 59_999L) / 60_000L
             top.addView(Ui.text(this, "Turns off in $left min", 12.5f, pal.t2))
         }
         mc.addView(top)
@@ -563,7 +608,7 @@ class MainActivity : Activity() {
         content.addView(stepHead(2, "When it asks to sign in, enter this code"))
         val s2 = Ui.card(this)
         val code = aiCode
-        val left = (aiCodeUntil - System.currentTimeMillis()) / 1000
+        val left = (aiCodeUntil - android.os.SystemClock.elapsedRealtime() + 999L) / 1000
         if (code != null && left > 0) {
             val cr = Ui.row(this)
             cr.addView(Ui.text(this, code.take(3) + " " + code.drop(3), 30f, pal.t1, mono = true),
@@ -656,7 +701,9 @@ class MainActivity : Activity() {
     }
 
     private fun loadAis() {
+        val revision = ++listRevision
         RelayService.rpc("list_ais") { data, err ->
+            if (revision != listRevision || isDestroyed || isFinishing) return@rpc
             aiListError = err
             aiList = data?.optJSONArray("ais") ?: if (err == null) JSONArray() else null
             if (tab == "connect") render()
@@ -667,7 +714,7 @@ class MainActivity : Activity() {
         RelayService.rpc("new_ai_code") { data, err ->
             if (data == null) { toast(err ?: "Failed"); return@rpc }
             aiCode = data.optString("code")
-            aiCodeUntil = System.currentTimeMillis() + data.optLong("expires_in", 300) * 1000
+            aiCodeUntil = android.os.SystemClock.elapsedRealtime() + data.optLong("expires_in", 300) * 1000
             data.optString("mcp_url").takeIf { it.isNotEmpty() }?.let { Prefs.mcpUrl = it }
             render()
         }
@@ -1508,19 +1555,36 @@ class MainActivity : Activity() {
         "Not installed"
     }
 
+    private fun forgetPhone() {
+        ModeManager.set(Mode.OFF, "unpaired")
+        SecureStore.clear()
+        Prefs.clearLink()
+        RelayService.stop(applicationContext)
+        render()
+    }
+
     private fun unpairDialog() {
         AlertDialog.Builder(this)
             .setTitle("Unpair this phone?")
             .setMessage("AIs lose access to this phone. To use it again you need a new setup code from the server.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Unpair") { _, _ ->
-                ModeManager.set(Mode.OFF, "unpaired")
-                RelayService.rpc("unpair") { _, _ ->
-                    SecureStore.clear()
-                    Prefs.clearLink()
-                    RelayService.stop(this)
-                    tab = "home"
-                    render()
+                if (unpairing) return@setPositiveButton
+                unpairing = true
+                ModeManager.set(Mode.OFF, "unpair requested")
+                RelayService.rpc("unpair") { data, error ->
+                    unpairing = false
+                    if (error == null && data?.optBoolean("ok") == true) {
+                        forgetPhone()
+                    } else if (!isFinishing && !isDestroyed && SecureStore.hasToken()) {
+                        AlertDialog.Builder(this)
+                            .setTitle("Unpair not confirmed")
+                            .setMessage("Access is off. Reconnect and retry to revoke access on the relay. Forgetting only on this phone leaves the remote pairing unconfirmed.")
+                            .setNegativeButton("Keep pairing", null)
+                            .setNeutralButton("Forget locally") { _, _ -> forgetPhone() }
+                            .setPositiveButton("Retry") { _, _ -> unpairDialog() }
+                            .show()
+                    }
                 }
             }.show()
     }
@@ -1548,23 +1612,24 @@ class MainActivity : Activity() {
         val msg: TextView = Ui.text(this, "", 12.5f, pal.danger)
         c.addView(msg, Ui.lp(this, 8))
         val btn = Ui.button(this, "Pair", "primary") {}
+        pairingButton = btn
+        pairingMessage = msg
+        if (pairing) { btn.text = "Pairing…"; btn.isEnabled = false }
         btn.setOnClickListener {
+            if (pairing) return@setOnClickListener
             val url = relay.text.toString().trim().trimEnd('/')
             val digits = code.text.toString().filter { it in '0'..'9' }
             val uri = try { java.net.URI(url) } catch (e: Exception) { null }
             when {
                 uri == null || uri.scheme != "https" || uri.host.isNullOrBlank() || uri.rawUserInfo != null || uri.rawQuery != null || uri.rawFragment != null -> msg.text = "Enter a valid HTTPS relay address without a query or fragment."
-                url.contains("example.com") -> msg.text = "Put your own relay address here."
+                uri.host.equals("relay.example.com", ignoreCase = true) -> msg.text = "Put your own relay address here."
                 digits.length != 6 -> msg.text = "The setup code has 6 digits."
                 else -> {
                     msg.text = ""
                     btn.isEnabled = false
                     btn.text = "Pairing…"
-                    pair(url, digits) { err ->
-                        btn.isEnabled = true
-                        btn.text = "Pair"
-                        if (err != null) msg.text = err else { tab = "home"; render() }
-                    }
+                    pairing = true
+                    pair(url, digits)
                 }
             }
         }
@@ -1575,7 +1640,7 @@ class MainActivity : Activity() {
         })
     }
 
-    private fun pair(url: String, code: String, done: (String?) -> Unit) {
+    private fun pair(url: String, code: String) {
         Thread {
             val err: String? = try {
                 val client = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).build()
@@ -1585,7 +1650,7 @@ class MainActivity : Activity() {
                     val text = res.body?.string() ?: ""
                     val json = try { JSONObject(text) } catch (e: Exception) { JSONObject() }
                     when {
-                        res.isSuccessful && json.optString("token").isNotEmpty() -> {
+                        res.isSuccessful && !json.isNull("token") && json.optString("token").isNotBlank() -> {
                             ModeManager.set(Mode.OFF, "paired")
                             SecureStore.saveToken(json.getString("token"))
                             Prefs.relayUrl = url
@@ -1600,9 +1665,9 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 "Could not reach the relay: ${e.message ?: "network error"}"
             }
-            runOnUiThread {
-                if (err == null) RelayService.start(this)
-                done(err)
+            handler.post {
+                pairing = false
+                pairingResult?.invoke(err)
             }
         }.start()
     }

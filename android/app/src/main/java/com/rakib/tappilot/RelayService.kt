@@ -33,7 +33,7 @@ class RelayService : Service() {
 
     private val handler = Handler(Looper.getMainLooper())
     private val reconnectTask = Runnable { connect() }
-    private var ws: WebSocket? = null
+    @Volatile private var ws: WebSocket? = null
     @Volatile private var generation = 0
     private var backoffSeconds = 1
     private val rpcs = ConcurrentHashMap<String, (JSONObject?, String?) -> Unit>()
@@ -41,6 +41,7 @@ class RelayService : Service() {
     @Volatile private var lastRx = 0L
     private val pingTask = object : Runnable {
         override fun run() {
+            if (instance !== this@RelayService) return
             handler.removeCallbacks(this)
             tick()
             handler.postDelayed(this, if (linkState == "active") 25_000L else 120_000L)
@@ -93,7 +94,7 @@ class RelayService : Service() {
 
     override fun onDestroy() {
         ModeManager.removeListener(modeListener)
-        netCallback?.let { getSystemService(ConnectivityManager::class.java)!!.unregisterNetworkCallback(it) }
+        netCallback?.let { runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(it) } }
         handler.removeCallbacks(reconnectTask)
         handler.removeCallbacks(pingTask)
         PhoneAccessibilityService.instance?.setLight(false)
@@ -103,6 +104,7 @@ class RelayService : Service() {
         ws = null
         connected = false
         instance = null
+        failRequests()
         changed()
         super.onDestroy()
     }
@@ -111,25 +113,36 @@ class RelayService : Service() {
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 // Network is back: try now instead of waiting for the backoff.
-                handler.post { if (!connected) { backoffSeconds = 1; connect() } }
+                handler.post { if (instance === this@RelayService && ws == null && !connected) { backoffSeconds = 1; connect() } }
             }
         }
         getSystemService(ConnectivityManager::class.java)!!.registerDefaultNetworkCallback(cb)
         netCallback = cb
     }
 
+    private fun failRequests() {
+        for (id in rpcs.keys) rpcs.remove(id)?.invoke(null, "Disconnected")
+    }
+
     fun connect() {
+        if (instance !== this) return
+        handler.removeCallbacks(pingTask)
+        val gen = ++generation
+        connected = false
+        ws?.cancel()
+        ws = null
+        failRequests()
+        CommandExecutor.denyPending()
         handler.removeCallbacks(reconnectTask)
         val token = SecureStore.token()
         val relay = Prefs.relayUrl
         if (token == null || relay.isEmpty()) {
-            connected = false
+            ModeManager.set(Mode.OFF, "pairing unavailable")
+            lastError = "Cannot load pairing. Check device unlock or forget the pairing in Settings."
             changed()
             return
         }
-        CommandExecutor.denyPending()
-        val gen = ++generation
-        ws?.cancel()
+        changed()
         val url = relay.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://") + "/phone/ws"
         val req = Request.Builder().url(url).header("Authorization", "Bearer $token").build()
         ws = client.newWebSocket(req, Listener(gen))
@@ -137,13 +150,13 @@ class RelayService : Service() {
 
     private inner class Listener(val gen: Int) : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
-            if (gen != generation) return
-            connected = true
-            lastError = null
-            backoffSeconds = 1
-            lastRx = android.os.SystemClock.elapsedRealtime()
-            sendState()
             handler.post {
+                if (gen != generation || ws !== webSocket) return@post
+                connected = true
+                lastError = null
+                backoffSeconds = 1
+                lastRx = android.os.SystemClock.elapsedRealtime()
+                sendState()
                 Notifications.refresh(this@RelayService); changed()
                 handler.removeCallbacks(pingTask)
                 handler.postDelayed(pingTask, 5_000L)
@@ -154,7 +167,7 @@ class RelayService : Service() {
             if (gen != generation) return
             lastRx = android.os.SystemClock.elapsedRealtime()
             val msg = try { JSONObject(text) } catch (e: Exception) { return }
-            handle(msg)
+            handler.post { if (gen == generation && ws === webSocket) handle(msg) }
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -174,14 +187,19 @@ class RelayService : Service() {
         generation++
         handler.removeCallbacks(pingTask)
         CommandExecutor.denyPending()
-        for ((_, cb) in rpcs) cb(null, "Disconnected")
-        rpcs.clear()
-        if (code == 4401 || code == 403) {
+        failRequests()
+        if (code == 401 || code == 403) {
+            // HTTP rejections can also come from a proxy. Preserve the local
+            // pairing until the owner retries or explicitly forgets it.
+            ModeManager.set(Mode.OFF, "relay denied connection")
+            lastError = "Relay refused the connection. Check the relay or unpair in Settings."
+        } else if (code == 4401) {
             // The relay no longer knows this phone (unpaired or paired again from another phone).
             lastError = "This phone is no longer paired. Pair it again."
             SecureStore.clear()
             Prefs.clearLink()
             ModeManager.set(Mode.OFF, "unpaired")
+            stopSelf()
         } else {
             lastError = if (reason.isNullOrBlank()) "Disconnected" else reason
             val delay = backoffSeconds * 1000L + Random.nextLong(0, 500)
@@ -200,14 +218,12 @@ class RelayService : Service() {
             }
             "cmd" -> CommandExecutor.submit(msg)
             "cancel" -> CommandExecutor.cancel(msg.optString("id"))
-            "approve_ai" -> handler.post { askAiApproval(msg) }
+            "approve_ai" -> askAiApproval(msg)
             "rpc_result" -> {
                 val cb = rpcs.remove(msg.optString("rid")) ?: return
                 val ok = msg.optBoolean("ok")
-                handler.post {
-                    if (ok) cb(msg.optJSONObject("data") ?: JSONObject(), null)
-                    else cb(null, msg.optJSONObject("error")?.optString("message") ?: "Failed")
-                }
+                if (ok) cb(msg.optJSONObject("data") ?: JSONObject(), null)
+                else cb(null, msg.optJSONObject("error")?.optString("message") ?: "Failed")
             }
         }
     }
@@ -284,6 +300,10 @@ class RelayService : Service() {
 
         /** Ask the relay something (new code, keys, AI list). The callback runs on the main thread. */
         fun rpc(method: String, params: JSONObject = JSONObject(), cb: (JSONObject?, String?) -> Unit) {
+            if (Looper.myLooper() != Looper.getMainLooper()) {
+                main.post { rpc(method, params, cb) }
+                return
+            }
             val svc = instance
             if (svc == null || !connected) {
                 main.post { cb(null, "Not connected to the relay") }
