@@ -8,6 +8,7 @@ import android.content.Intent
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        try { Schedules.armAll(context) } catch (e: Exception) { }
         if (!SecureStore.hasToken()) return
         try {
             RelayService.start(context)

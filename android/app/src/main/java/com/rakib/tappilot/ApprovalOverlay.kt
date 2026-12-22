@@ -129,7 +129,8 @@ object ApprovalOverlay {
     }
 
     private fun card(p: Palette, ai: String, kicker: String, title: String, details: List<Pair<String, String>>, warn: String,
-                     allowLabel: String, timeoutMs: Long, end: Long, onAnswer: (Boolean) -> Unit): View {
+                     allowLabel: String, timeoutMs: Long, end: Long, thumbs: List<android.graphics.Bitmap>,
+                     onAnswer: (Boolean) -> Unit): View {
         val s = svc!!
         val box = LinearLayout(s).apply {
             orientation = LinearLayout.VERTICAL
@@ -173,6 +174,21 @@ object ApprovalOverlay {
                 topMargin = dp(14)
             })
         }
+        if (thumbs.isNotEmpty()) {
+            // What will be shared: small pictures so the user sees exactly what goes.
+            val strip = LinearLayout(s).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(12), 0, 0) }
+            for (b in thumbs.take(5)) {
+                strip.addView(android.widget.ImageView(s).apply {
+                    setImageBitmap(b)
+                    scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                    clipToOutline = true
+                    background = roundBg(p.surf2, 10)
+                }, LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginEnd = dp(6) })
+            }
+            if (thumbs.size > 5) strip.addView(text("+${thumbs.size - 5}", 14f, p.t2, true).apply { gravity = Gravity.CENTER },
+                LinearLayout.LayoutParams(dp(40), dp(56)))
+            box.addView(strip)
+        }
         if (warn.isNotBlank()) {
             val w = LinearLayout(s).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(12), 0, 0) }
             w.addView(View(s).apply { background = roundBg(p.amber, 4) }, LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(8) })
@@ -213,7 +229,8 @@ object ApprovalOverlay {
 
     /** Main thread only. Shows a popup that ends with an answer exactly once. */
     private fun show(cmdId: String?, ai: String, kicker: String, title: String, details: List<Pair<String, String>>, warn: String,
-                     allowLabel: String, timeoutMs: Long, done: (Answer) -> Unit): Boolean {
+                     allowLabel: String, timeoutMs: Long, thumbs: List<android.graphics.Bitmap> = emptyList(),
+                     done: (Answer) -> Unit): Boolean {
         val s = svc ?: return false
         val w = wm() ?: return false
         if (popup != null) return false
@@ -225,7 +242,7 @@ object ApprovalOverlay {
                 if (SystemClock.elapsedRealtime() >= end) finish(Answer.TIMEOUT) else main.postDelayed(this, 500)
             }
         }
-        val view = card(p, ai, kicker, title, details, warn, allowLabel, timeoutMs, end) { allow ->
+        val view = card(p, ai, kicker, title, details, warn, allowLabel, timeoutMs, end, thumbs) { allow ->
             finish(if (allow) Answer.ALLOW else Answer.DENY)
         }
         pp = Popup(cmdId, view, done, tick)
@@ -258,11 +275,12 @@ object ApprovalOverlay {
     }
 
     /** Called from the command thread. Blocks until the user answers or 45 s pass. */
-    fun askImportant(ai: String, title: String, details: List<Pair<String, String>>, reason: String, cmdId: String): Answer {
+    fun askImportant(ai: String, title: String, details: List<Pair<String, String>>, reason: String, cmdId: String,
+                     thumbs: List<android.graphics.Bitmap> = emptyList()): Answer {
         val result = AtomicReference(Answer.UNAVAILABLE)
         val latch = CountDownLatch(1)
         main.post {
-            val shown = show(cmdId, ai, "$ai wants to", title, details, reason, "Allow", Config.APPROVAL_SECONDS * 1000L) { a ->
+            val shown = show(cmdId, ai, "$ai wants to", title, details, reason, "Allow", Config.APPROVAL_SECONDS * 1000L, thumbs) { a ->
                 result.set(a); latch.countDown()
             }
             if (!shown) latch.countDown()

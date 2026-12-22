@@ -35,12 +35,16 @@ object TaskHistory {
         val idx: Int, val at: Long, val tool: String, val text: String,
         val x: Int, val y: Int, val ok: Boolean, val tookMs: Long, var img: String,
         val fixed: String = "",
+        /** Point 14: how to do this step again ({tool, args}) for "Save as macro". Typed text stays in memory only. */
+        val replay: JSONObject? = null,
     ) {
         fun toJson(): JSONObject = JSONObject().put("i", idx).put("at", at).put("tool", tool).put("text", text)
             .put("x", x).put("y", y).put("ok", ok).put("ms", tookMs).put("img", img).put("fix", fixed)
+            .apply { replay?.let { r -> if (r.optString("tool") != "type_text") put("r", r) } }
         companion object {
             fun from(o: JSONObject) = Step(o.optInt("i"), o.optLong("at"), o.optString("tool"), o.optString("text"),
-                o.optInt("x", -1), o.optInt("y", -1), o.optBoolean("ok", true), o.optLong("ms"), o.optString("img"), o.optString("fix"))
+                o.optInt("x", -1), o.optInt("y", -1), o.optBoolean("ok", true), o.optLong("ms"), o.optString("img"), o.optString("fix"),
+                o.optJSONObject("r"))
         }
     }
 
@@ -116,12 +120,13 @@ object TaskHistory {
     }
 
     /** Record what a step did (after it ran). Returns the step, so a picture can be added. */
-    fun addStep(tool: String, text: String, x: Int, y: Int, ok: Boolean, tookMs: Long, fixed: String = ""): Pair<Task, Step>? {
+    fun addStep(tool: String, text: String, x: Int, y: Int, ok: Boolean, tookMs: Long, fixed: String = "",
+                replay: JSONObject? = null): Pair<Task, Step>? {
         val out = synchronized(lock) {
             val t = current ?: return null
             if (!t.running) return null
             val st = Step(t.stepList.size, System.currentTimeMillis(), tool, text.replace(Regex("\\s+"), " ").trim().take(90),
-                x, y, ok, tookMs, "", fixed)
+                x, y, ok, tookMs, "", fixed, replay)
             t.stepList.add(st)
             t to st
         }

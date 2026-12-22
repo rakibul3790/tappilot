@@ -8,6 +8,7 @@ class App : Application() {
         instance = this
         Notifications.createChannels(this)
         ModeManager.addListener { ControlTile.ping(this); TapWidget.refresh(this) }
+        try { Schedules.armAll(this) } catch (e: Exception) { }
     }
 
     companion object {

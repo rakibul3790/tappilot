@@ -81,6 +81,21 @@ object ImportantDetector {
         "scroll" -> "Scroll ${args.optString("direction")}"
         "open_app" -> "Open ${args.optString("name").take(60)}"
         "open_url" -> "Open link ${args.optString("url").take(80)}"
+        "read_notifications" -> "Read notifications"
+        "reply_notification" -> "Reply to a notification"
+        "dismiss_notification" -> "Clear a notification"
+        "clipboard_get" -> "Read clipboard"
+        "clipboard_set" -> "Copy text"
+        "list_media" -> "Look at photo list"
+        "get_media" -> "Look at a photo"
+        "share_media" -> "Share photos or files"
+        "macro_list" -> "List macros"
+        "macro_run" -> "Run macro ${args.optString("name_or_id").take(40)}"
+        "macro_save" -> "Save macro ${args.optString("name").take(40)}"
+        "macro_delete" -> "Delete macro ${args.optString("name_or_id").take(40)}"
+        "schedule_list" -> "List schedules"
+        "schedule_create" -> "Add schedule for ${args.optString("macro").take(40)}"
+        "schedule_delete" -> "Delete a schedule"
         else -> tool
     }
 }

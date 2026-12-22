@@ -128,6 +128,95 @@ TOOLS += [
                     "It also stops when the task finishes, is paused or the user takes control.",
      "inputSchema": _action({"on": {"type": "boolean"}}, ["on"])},
 ]
+MAX_MACRO_STEPS = 50
+_DAY = {"type": "string", "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}
+
+TOOLS += [
+    # Point 11: notifications (the user turns this on per app in the phone app; OTP and banking text is hidden).
+    {"name": "read_notifications", "tier": "view",
+     "description": "Recent notifications from apps the user allowed in the phone app (kept in phone memory only, last 50). "
+                    "OTP, banking and private texts show as [hidden]. Returns key, app, title, text, time, can_reply. "
+                    "Fails with not_enabled if the user has not turned on Notifications for AI.",
+     "inputSchema": _view({"since_min": {"type": "integer", "minimum": 1, "maximum": 1440, "description": "Default 60."},
+                           "app": {"type": "string", "description": "Package name to filter, optional."},
+                           "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Default 20."}}),
+     "annotations": {"readOnlyHint": True}},
+    {"name": "reply_notification", "tier": "important",
+     "description": "Reply to a notification that has can_reply=true (for example a chat message), using its key. "
+                    "The user always approves the reply on the phone.",
+     "inputSchema": _view({"key": {"type": "string"}, "text": {"type": "string", "maxLength": 2000},
+                           "intent": _INTENT}, ["key", "text"])},
+    {"name": "dismiss_notification", "tier": "normal",
+     "description": "Clear one notification by its key.",
+     "inputSchema": _view({"key": {"type": "string"}, "intent": _INTENT}, ["key"])},
+    # Point 12: clipboard.
+    {"name": "clipboard_get", "tier": "view",
+     "description": "Read the text the user copied. The phone shows a small notice. Password-manager, OTP and card-number "
+                    "clips return sensitive=true and no text. Fails with not_enabled if the user has not allowed it.",
+     "inputSchema": _view({"intent": _INTENT}), "annotations": {"readOnlyHint": True}},
+    {"name": "clipboard_set", "tier": "normal",
+     "description": "Copy text to the phone's clipboard (max 10,000 characters), for example to paste it into an app.",
+     "inputSchema": _view({"text": {"type": "string", "maxLength": 10000}, "intent": _INTENT}, ["text"])},
+    # Point 13: photos and files.
+    {"name": "list_media", "tier": "view",
+     "description": "List photos, videos or media files in Downloads (newest first): id, name, date, size, album. "
+                    "Albums the user hid are never listed. Fails with not_enabled if the user has not allowed photos and files.",
+     "inputSchema": _view({"type": {"type": "string", "enum": ["image", "video", "download"], "description": "Default image."},
+                           "since_days": {"type": "integer", "minimum": 1, "maximum": 3650},
+                           "album": {"type": "string"},
+                           "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Default 20."}}),
+     "annotations": {"readOnlyHint": True}},
+    {"name": "get_media", "tier": "view",
+     "description": "Small preview picture (JPEG) of one item from list_media, so you can see it. The original file never leaves the phone.",
+     "inputSchema": _view({"id": {"type": "string"},
+                           "max_size": {"type": "integer", "minimum": 128, "maximum": 1024, "description": "Default 512."}}, ["id"]),
+     "annotations": {"readOnlyHint": True}},
+    {"name": "share_media", "tier": "important",
+     "description": "Share up to 10 items from list_media, optionally straight to one app (to_package, for example com.whatsapp), "
+                    "with optional text. The user always approves on the phone and sees the pictures first.",
+     "inputSchema": _view({"ids": {"type": "array", "minItems": 1, "maxItems": 10, "items": {"type": "string"}},
+                           "to_package": {"type": "string"}, "text": {"type": "string", "maxLength": 2000},
+                           "intent": _INTENT}, ["ids"])},
+    # Point 14: macros (saved on the phone).
+    {"name": "macro_list", "tier": "view",
+     "description": "Saved macros on the phone: id, name, phrases, steps_count, ask_before_run, last_run.",
+     "inputSchema": _view(), "annotations": {"readOnlyHint": True}},
+    {"name": "macro_run", "tier": "normal",
+     "description": "Run a saved macro by name, phrase or id. Each step keeps the phone's normal checks and Important popup. "
+                    "Stops at the first failed step and returns done, failed_step and the reason; you can take over from there.",
+     "inputSchema": _view({"name_or_id": {"type": "string"}, "intent": _INTENT}, ["name_or_id"])},
+    {"name": "macro_save", "tier": "normal",
+     "description": "Save steps as a macro to run later with one phrase (max 50 steps, 50 macros). Steps use the run_steps "
+                    "format: {tool, args}. Prefer tap_text over coordinates so the macro still works when the layout moves. "
+                    "Saving with an existing name replaces that macro.",
+     "inputSchema": _view({"name": {"type": "string", "maxLength": 60},
+                           "phrases": {"type": "array", "maxItems": 10, "items": {"type": "string"}},
+                           "steps": {"type": "array", "minItems": 1, "maxItems": MAX_MACRO_STEPS,
+                                     "items": {"type": "object", "properties": {"tool": {"type": "string", "enum": list(STEP_TOOLS)},
+                                                                                "args": {"type": "object"}},
+                                               "required": ["tool"], "additionalProperties": False}},
+                           "ask_before_run": {"type": "boolean"}, "intent": _INTENT}, ["name", "steps"])},
+    {"name": "macro_delete", "tier": "important",
+     "description": "Delete a saved macro (the user approves on the phone). Its schedules are deleted too.",
+     "inputSchema": _view({"name_or_id": {"type": "string"}, "intent": _INTENT}, ["name_or_id"])},
+    # Point 15: schedules (run a saved macro at a time; kept and fired by the phone itself).
+    {"name": "schedule_list", "tier": "view",
+     "description": "Schedules on the phone: id, macro, time, days, enabled, next_run, last_result.",
+     "inputSchema": _view(), "annotations": {"readOnlyHint": True}},
+    {"name": "schedule_create", "tier": "important",
+     "description": "Run a saved macro at a set time in the phone's time zone (max 20 schedules). A schedule can only run a "
+                    "saved macro, not a free AI task. Give days (list), daily=true, or a date (YYYY-MM-DD) for one time. "
+                    "The user confirms on the phone.",
+     "inputSchema": _view({"macro": {"type": "string", "description": "Macro name or id."},
+                           "time": {"type": "string", "description": "24-hour HH:MM, for example 07:30."},
+                           "days": {"type": "array", "minItems": 1, "maxItems": 7, "items": _DAY},
+                           "daily": {"type": "boolean"},
+                           "date": {"type": "string", "description": "YYYY-MM-DD for a one-time run."},
+                           "intent": _INTENT}, ["macro", "time"])},
+    {"name": "schedule_delete", "tier": "normal",
+     "description": "Delete a schedule by id.",
+     "inputSchema": _view({"id": {"type": "string"}, "intent": _INTENT}, ["id"])},
+]
 TOOL_BY_NAME = {t["name"]: t for t in TOOLS}
 
 INSTRUCTIONS = (
@@ -145,7 +234,9 @@ INSTRUCTIONS = (
     "To go faster: use get_screen (compact by default) and group simple actions with run_steps. "
     "Action results include changed (did the screen react) and sometimes recovered (the phone retried a tap or closed a "
     "harmless popup itself). blocked_by_dialog means a permission or install dialog is on top: only the user answers it. "
-    "If the phone is locked and device_status shows can_wake=true, call wake_phone and wait for the user to unlock."
+    "If the phone is locked and device_status shows can_wake=true, call wake_phone and wait for the user to unlock. "
+    "Notifications, clipboard and photos work only after the user turns them on in the phone app (else not_enabled). "
+    "For a task the user repeats, offer to save it with macro_save; macro_run runs it, schedule_create runs it at a time."
 )
 
 
@@ -222,6 +313,10 @@ class McpHandler:
             timeout = 45
         elif name == "wake_phone":
             timeout = int(args.get("wait_unlock_s", 30)) + 10
+        elif name == "macro_run":
+            timeout = 300
+        elif name in ("reply_notification", "share_media", "macro_delete", "schedule_create", "clipboard_get"):
+            timeout = max(timeout, self.settings.approval_timeout + 15)
         if name == "device_status" and not self.hub.online:
             return _text_result({"online": False, "message": "The phone is offline."})
         started = time.monotonic()

@@ -111,6 +111,32 @@ object Prefs {
         get() = sp.getBoolean("battery_saver", true)
         set(v) = sp.edit().putBoolean("battery_saver", v).apply()
 
+    /** Point 11: AI may read notifications of the ticked apps (default off, no app ticked). */
+    var notifOn: Boolean
+        get() = sp.getBoolean("notif_on", false)
+        set(v) = sp.edit().putBoolean("notif_on", v).apply()
+    var notifApps: Set<String>
+        get() = sp.getStringSet("notif_apps", emptySet())?.toSet() ?: emptySet()
+        set(v) = sp.edit().putStringSet("notif_apps", v.toSet()).apply()
+
+    /** Point 12: AI may read the clipboard (default off). Writing is always allowed in Control. */
+    var clipRead: Boolean
+        get() = sp.getBoolean("clip_read", false)
+        set(v) = sp.edit().putBoolean("clip_read", v).apply()
+
+    /** Point 13: AI may see photos and media files (default off) and never sees hidden albums. */
+    var mediaOn: Boolean
+        get() = sp.getBoolean("media_on", false)
+        set(v) = sp.edit().putBoolean("media_on", v).apply()
+    var hiddenAlbums: Set<String>
+        get() = sp.getStringSet("hidden_albums", null)?.toSet() ?: setOf("Secure Folder")
+        set(v) = sp.edit().putStringSet("hidden_albums", v.toSet()).apply()
+
+    /** Point 15: schedules may wake the screen (also needs Allow AI to wake screen). */
+    var scheduleWake: Boolean
+        get() = sp.getBoolean("schedule_wake", true)
+        set(v) = sp.edit().putBoolean("schedule_wake", v).apply()
+
     var themePack: String
         get() = sp.getString("theme_pack", "glass") ?: "glass"
         set(v) = sp.edit().putString("theme_pack", v).apply()

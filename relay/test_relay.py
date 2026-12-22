@@ -691,3 +691,40 @@ def test_phone_back_during_reconnect_wait_gets_command():
         box["p"].close()
     finally:
         s.stop()
+
+
+def test_v16_data_tools_listed_with_tiers():
+    from mcp_server import TOOL_BY_NAME
+    tiers = {"read_notifications": "view", "reply_notification": "important", "dismiss_notification": "normal",
+             "clipboard_get": "view", "clipboard_set": "normal", "list_media": "view", "get_media": "view",
+             "share_media": "important", "macro_list": "view", "macro_run": "normal", "macro_save": "normal",
+             "macro_delete": "important", "schedule_list": "view", "schedule_create": "important", "schedule_delete": "normal"}
+    for name, tier in tiers.items():
+        assert TOOL_BY_NAME[name]["tier"] == tier, name
+
+
+def test_macro_save_checks_steps_and_limits():
+    from mcp_server import TOOL_BY_NAME, _check_args
+    schema = TOOL_BY_NAME["macro_save"]["inputSchema"]
+    step = {"tool": "tap_text", "args": {"text": "Chats"}}
+    assert _check_args(schema, {"name": "morning", "steps": [step] * 50}) is None
+    assert _check_args(schema, {"name": "morning", "steps": [step] * 51}) is not None
+    assert _check_args(schema, {"name": "morning", "steps": [{"tool": "share_media", "args": {}}]}) is not None
+    assert _check_args(schema, {"name": "m", "steps": [{"tool": "press_key", "args": {"key": "power"}}]}) is not None
+    sc = TOOL_BY_NAME["schedule_create"]["inputSchema"]
+    assert _check_args(sc, {"macro": "morning", "time": "07:30", "days": ["mon", "fri"]}) is None
+    share = TOOL_BY_NAME["share_media"]["inputSchema"]
+    assert _check_args(share, {"ids": ["i1"] * 11}) is not None
+
+
+def test_macro_run_gets_long_ttl_and_image_passes(srv):
+    phone = FakePhone(srv, pair(srv), handler=lambda m: {"ok": True, "data": {"tool": m["tool"]},
+                                                         **({"image_b64": "aGVsbG8=", "mime": "image/jpeg"} if m["tool"] == "get_media" else {})})
+    key = key_for(phone)
+    res = mcp(srv, key, "tools/call", {"name": "macro_run", "arguments": {"name_or_id": "morning"}}).json()["result"]
+    assert res["isError"] is False and phone.seen[-1]["ttl_ms"] > 100_000
+    res = mcp(srv, key, "tools/call", {"name": "get_media", "arguments": {"id": "i42"}}).json()["result"]
+    assert res["content"][1]["type"] == "image"
+    res = mcp(srv, key, "tools/call", {"name": "reply_notification", "arguments": {"key": "k", "text": "ok"}}).json()["result"]
+    assert res["isError"] is False and phone.seen[-1]["tool"] == "reply_notification"
+    phone.close()

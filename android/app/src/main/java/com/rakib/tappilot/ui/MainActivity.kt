@@ -54,6 +54,12 @@ import com.rakib.tappilot.TaskHistory
 import com.rakib.tappilot.Theme
 import com.rakib.tappilot.ActivityPill
 import com.rakib.tappilot.DeviceInfo
+import com.rakib.tappilot.CmdError
+import com.rakib.tappilot.CommandExecutor
+import com.rakib.tappilot.Macros
+import com.rakib.tappilot.Media
+import com.rakib.tappilot.NotifListener
+import com.rakib.tappilot.Schedules
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -89,6 +95,7 @@ class MainActivity : Activity() {
     private lateinit var pal: Palette
 
     private val refresher: () -> Unit = { if (tab == "home" || tab == "activity") render() }
+    private val macroRefresher: () -> Unit = { handler.post { if (tab == "macros") render() } }
     private val taskRefresher: () -> Unit = { handler.post { if (tab == "home") render() } }
     private val ticker = object : Runnable {
         override fun run() {
@@ -144,6 +151,8 @@ class MainActivity : Activity() {
         RelayService.addListener(refresher)
         ActivityLog.addListener(refresher)
         TaskHistory.addListener(taskRefresher)
+        Macros.addListener(macroRefresher)
+        Schedules.addListener(macroRefresher)
         if (SecureStore.hasToken()) RelayService.start(this)
         handler.post(ticker)
         if (tab == "connect" && aiList == null) loadAis()
@@ -155,6 +164,8 @@ class MainActivity : Activity() {
         RelayService.removeListener(refresher)
         ActivityLog.removeListener(refresher)
         TaskHistory.removeListener(taskRefresher)
+        Macros.removeListener(macroRefresher)
+        Schedules.removeListener(macroRefresher)
         handler.removeCallbacks(ticker)
         super.onPause()
     }
@@ -162,6 +173,7 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (tab == "apps") { go("settings"); return }
+        if (tab == "macros") { go("activity"); return }
         @Suppress("DEPRECATION")
         super.onBackPressed()
     }
@@ -181,6 +193,7 @@ class MainActivity : Activity() {
             "activity" -> activityScreen()
             "settings" -> settingsScreen()
             "apps" -> appsScreen()
+            "macros" -> macrosScreen()
             else -> homeScreen()
         }
     }
@@ -360,6 +373,7 @@ class MainActivity : Activity() {
         }
         r.addView(Ui.text(this, word, 12f, color, bold = true).apply { gravity = Gravity.END; setPadding(dp(8), 0, 0, 0) })
         r.setOnClickListener { StepViewer.show(this, t, pal) }
+        r.setOnLongClickListener { saveTaskAsMacro(t); true }
         return r
     }
 
@@ -745,7 +759,10 @@ class MainActivity : Activity() {
     // ---------------- Activity ----------------
     private fun activityScreen() {
         header()
-        title("Activity", "What AIs did on this phone. Tap a task to replay it step by step. Kept on this phone only.")
+        title("Activity", "What AIs did on this phone. Tap a task to replay it, long press to save it as a macro. Kept on this phone only.")
+        val mc = Ui.card(this).apply { setPadding(dp(16), dp(4), dp(16), dp(4)) }
+        mc.addView(settingRow("Macros and schedules", "${Macros.all().size} macros · ${Schedules.all().size} schedules", chevron()) { go("macros") })
+        add(mc, 4)
         val tasks = TaskHistory.recent(60)
         val now = System.currentTimeMillis()
         add(Ui.label(this, "Tasks"), 4)
@@ -956,6 +973,51 @@ class MainActivity : Activity() {
             }))
         }
         add(lc, 12)
+
+        add(Ui.label(this, "AI tools"), 4)
+        val tc = Ui.card(this).apply { setPadding(dp(16), dp(4), dp(16), dp(4)) }
+        val nAccess = NotifListener.hasAccess()
+        tc.addView(settingRow("Notifications for AI",
+            if (!Prefs.notifOn) "Off. The AI can read new notifications only from apps you tick. Codes and bank texts stay hidden."
+            else if (!nAccess) "Tap to allow notification access on the phone"
+            else "${Prefs.notifApps.size} ${if (Prefs.notifApps.size == 1) "app" else "apps"} ticked · kept in memory only",
+            Ui.toggle(this, Prefs.notifOn) {
+                Prefs.notifOn = it
+                if (!it) NotifListener.clear()
+                if (it && !NotifListener.hasAccess()) startActivity(NotifListener.accessIntent())
+                render()
+            }) { if (Prefs.notifOn && !NotifListener.hasAccess()) startActivity(NotifListener.accessIntent()) })
+        if (Prefs.notifOn) {
+            tc.addView(Ui.divider(this))
+            tc.addView(settingRow("Apps the AI may read", if (Prefs.notifApps.isEmpty()) "None ticked yet" else
+                Prefs.notifApps.take(3).joinToString(", ") { appName(it) } + if (Prefs.notifApps.size > 3) " +${Prefs.notifApps.size - 3}" else "",
+                chevron()) { pickNotifApps() })
+        }
+        tc.addView(Ui.divider(this))
+        tc.addView(settingRow("Let AI read clipboard", "You see a small notice each time. Passwords, codes and card numbers are never read. Copying text for you always works.",
+            Ui.toggle(this, Prefs.clipRead) { Prefs.clipRead = it; render() }))
+        tc.addView(Ui.divider(this))
+        val media = Media.access()
+        tc.addView(settingRow("Let AI see photos and files",
+            if (!Prefs.mediaOn) "Off. The AI can look at small previews and share only after you allow each share."
+            else when (media) { "all" -> "On · all photos"; "some" -> "On · only photos you picked"; else -> "Tap to give photo access" },
+            Ui.toggle(this, Prefs.mediaOn) {
+                Prefs.mediaOn = it
+                if (it && Media.access() == "none") requestPermissions(Media.permissions(), 3)
+                render()
+            }) { if (Prefs.mediaOn && Media.access() == "none") requestPermissions(Media.permissions(), 3) })
+        if (Prefs.mediaOn) {
+            tc.addView(Ui.divider(this))
+            tc.addView(settingRow("Hide albums", if (Prefs.hiddenAlbums.isEmpty()) "None hidden" else Prefs.hiddenAlbums.joinToString(", ").take(80),
+                chevron()) { pickHiddenAlbums() })
+        }
+        tc.addView(Ui.divider(this))
+        tc.addView(settingRow("Allow schedules to wake the phone",
+            if (Prefs.allowWake) "A schedule turns the screen on. With a PIN you have 5 minutes to unlock, or it is skipped."
+            else "Needs Allow AI to wake screen (above)", Ui.toggle(this, Prefs.scheduleWake) { Prefs.scheduleWake = it; render() }))
+        tc.addView(Ui.divider(this))
+        tc.addView(settingRow("Macros and schedules", "${Macros.all().size} macros · ${Schedules.all().size} schedules", chevron()) { go("macros") })
+        add(tc, 12)
 
         add(Ui.label(this, "Battery"), 4)
         val bc = Ui.card(this).apply { setPadding(dp(16), dp(4), dp(16), dp(4)) }
@@ -1415,6 +1477,196 @@ class MainActivity : Activity() {
     }
 
     // ---------------- Allowed apps ----------------
+    // ---------------- points 11-15 ----------------
+    private fun launcherApps(): List<Pair<String, String>> {
+        apps?.let { return it }
+        val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        @Suppress("DEPRECATION")
+        val list = packageManager.queryIntentActivities(i, 0)
+            .map { it.loadLabel(packageManager).toString() to it.activityInfo.packageName }
+            .filter { it.second != packageName }.distinctBy { it.second }.sortedBy { it.first.lowercase() }
+        apps = list
+        return list
+    }
+
+    private fun pickNotifApps() {
+        val list = launcherApps().filter { !Prefs.isBlocked(it.second) }
+        val picked = Prefs.notifApps.toMutableSet()
+        val checked = BooleanArray(list.size) { list[it].second in picked }
+        AlertDialog.Builder(this).setTitle("Apps the AI may read")
+            .setMultiChoiceItems(list.map { it.first }.toTypedArray(), checked) { _, i, on ->
+                if (on) picked.add(list[i].second) else picked.remove(list[i].second)
+            }
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ -> Prefs.notifApps = picked; render() }
+            .show()
+    }
+
+    private fun pickHiddenAlbums() {
+        val all = (Media.albums() + Prefs.hiddenAlbums).distinctBy { it.lowercase() }.sortedBy { it.lowercase() }
+        if (all.isEmpty()) { toast("No albums found yet"); return }
+        val hidden = Prefs.hiddenAlbums.toMutableSet()
+        val checked = BooleanArray(all.size) { i -> hidden.any { it.equals(all[i], true) } }
+        AlertDialog.Builder(this).setTitle("Hide these albums from the AI")
+            .setMultiChoiceItems(all.toTypedArray(), checked) { _, i, on ->
+                if (on) hidden.add(all[i]) else hidden.removeAll { it.equals(all[i], true) }
+            }
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ -> Prefs.hiddenAlbums = hidden; render() }
+            .show()
+    }
+
+    private fun saveTaskAsMacro(t: TaskHistory.Task) {
+        val (steps, skipped) = Macros.stepsFromTask(t)
+        if (steps.length() == 0) { toast("This task has no steps that can be saved"); return }
+        val input = Ui.input(this, "Macro name").apply { setText(TaskHistory.titleOf(t).take(40)) }
+        val note = if (skipped > 0) "\n\n$skipped step(s) can't be saved (for example typing from an older session)." else ""
+        AlertDialog.Builder(this).setTitle("Save as macro")
+            .setMessage("${steps.length()} steps. Taps on buttons with text are saved by their text, so the macro still works if the screen moves.$note")
+            .setView(padded(input))
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ ->
+                try {
+                    Macros.save(input.text.toString(), emptyList(), steps, false)
+                    toast("Macro saved"); go("macros")
+                } catch (e: CmdError) { toast(e.message ?: "Could not save") }
+            }.show()
+    }
+
+    private fun macrosScreen() {
+        val back = Ui.row(this).apply { setPadding(0, dp(8), 0, 0); setOnClickListener { go("activity") } }
+        back.addView(Ui.text(this, "‹  Activity", 15f, pal.acc, bold = true))
+        content.addView(back)
+        title("Macros", "Saved tasks you can run again with one tap, or ask your AI to run. Long press a task in Activity to save one.")
+        val macros = Macros.all()
+        if (macros.isEmpty()) {
+            add(Ui.text(this, "No macros yet. Ask your AI to save one, or long press a task in Activity.", 13.5f, pal.t3).apply { setPadding(dp(4), 0, 0, 0) }, 4)
+        } else {
+            val now = System.currentTimeMillis()
+            for (m in macros) {
+                val c = Ui.card(this)
+                c.addView(Ui.text(this, m.name, 15f, pal.t1, bold = true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+                val last = if (m.lastRun == 0L) "never run" else "last run ${TaskHistory.ago(m.lastRun, now)} · ${m.lastResult}"
+                c.addView(Ui.text(this, "${m.steps.length()} steps · $last" + if (m.askBeforeRun) " · asks first" else "", 12.5f, pal.t2)
+                    .apply { maxLines = 2; setPadding(0, dp(2), 0, 0) })
+                val row = Ui.row(this).apply { setPadding(0, dp(10), 0, 0) }
+                row.addView(Ui.button(this, "Run", "accent") {
+                    if (ModeManager.mode != Mode.CONTROL) { toast("Turn on Control first"); return@button }
+                    toast("Running ${m.name}")
+                    CommandExecutor.runLocal(m.id) { res -> handler.post { toast("${m.name}: $res") } }
+                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+                row.addView(Ui.button(this, "Schedule", "ghost") { scheduleDialog(m) },
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(3); marginEnd = dp(3) })
+                row.addView(Ui.button(this, "Edit", "ghost") { macroOptions(m) },
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(6) })
+                c.addView(row)
+                add(c, 8)
+            }
+        }
+        add(Ui.label(this, "Schedules"), 18)
+        add(Ui.text(this, "A schedule runs a saved macro at a set time. It can't start a new AI chat. Control must be on at that time.", 12.5f, pal.t2)
+            .apply { setPadding(dp(4), 0, dp(4), 0) }, 2)
+        val list = Schedules.all()
+        if (list.isEmpty()) {
+            add(Ui.text(this, "No schedules yet.", 13.5f, pal.t3).apply { setPadding(dp(4), 0, 0, 0) }, 6)
+        } else {
+            val c = Ui.card(this).apply { setPadding(dp(16), dp(4), dp(16), dp(4)) }
+            list.forEachIndexed { i, sc ->
+                if (i > 0) c.addView(Ui.divider(this))
+                val name = Macros.find(sc.macroId)?.name ?: "(deleted macro)"
+                val days = if (sc.days.size == 7) "every day" else sc.daysText()
+                val sub = "$days" + (if (sc.lastRun > 0) " · last: ${sc.lastResult}" else "")
+                c.addView(settingRow("$name at ${sc.timeText()}", sub, Ui.toggle(this, sc.enabled) { on -> Schedules.setEnabled(sc, on) }) {
+                    AlertDialog.Builder(this).setTitle("Delete this schedule?").setMessage("$name at ${sc.timeText()}, $days")
+                        .setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ -> Schedules.delete(sc.id) }.show()
+                })
+            }
+            add(c, 6)
+        }
+        content.addView(Ui.spacer(this, 16))
+    }
+
+    private fun macroOptions(m: Macros.Macro) {
+        val opts = arrayOf("Rename", if (m.askBeforeRun) "Don't ask before running" else "Ask before running", "Edit steps", "Delete")
+        AlertDialog.Builder(this).setTitle(m.name).setItems(opts) { _, w ->
+            when (w) {
+                0 -> {
+                    val input = Ui.input(this, "Name").apply { setText(m.name) }
+                    AlertDialog.Builder(this).setTitle("Rename").setView(padded(input)).setNegativeButton("Cancel", null)
+                        .setPositiveButton("Save") { _, _ ->
+                            val n = input.text.toString().trim().take(60)
+                            if (n.isNotEmpty()) Macros.update(m) { it.name = n }
+                        }.show()
+                }
+                1 -> Macros.update(m) { it.askBeforeRun = !it.askBeforeRun }
+                2 -> editSteps(m)
+                3 -> AlertDialog.Builder(this).setTitle("Delete ${m.name}?").setMessage("Its schedules are deleted too.")
+                    .setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ -> Macros.delete(m.id) }.show()
+            }
+        }.show()
+    }
+
+    private fun stepLabel(st: JSONObject): String {
+        val a = st.optJSONObject("args") ?: JSONObject()
+        return when (st.optString("tool")) {
+            "tap_text" -> "Tap \"${a.optString("text").take(40)}\""
+            "tap" -> "Tap at ${a.optInt("x")}, ${a.optInt("y")}"
+            "long_press" -> "Long press"
+            "type_text" -> "Type text"
+            "open_app" -> "Open ${a.optString("name").take(30)}"
+            "press_key" -> "Press ${a.optString("key")}"
+            "scroll" -> "Scroll ${a.optString("direction")}"
+            "swipe" -> "Swipe"
+            "wait_for_text" -> "Wait for \"${a.optString("text").take(30)}\""
+            else -> st.optString("tool")
+        }
+    }
+
+    private fun editSteps(m: Macros.Macro) {
+        val n = m.steps.length()
+        val labels = (0 until n).map { "${it + 1}. ${stepLabel(m.steps.optJSONObject(it) ?: JSONObject())}" }.toTypedArray()
+        AlertDialog.Builder(this).setTitle("Steps · tap one to move or remove").setItems(labels) { _, i ->
+            AlertDialog.Builder(this).setTitle(labels[i]).setItems(arrayOf("Move up", "Move down", "Remove")) { _, w ->
+                val list = (0 until n).map { m.steps.getJSONObject(it) }.toMutableList()
+                when (w) {
+                    0 -> if (i > 0) java.util.Collections.swap(list, i, i - 1)
+                    1 -> if (i < n - 1) java.util.Collections.swap(list, i, i + 1)
+                    2 -> { if (n <= 1) { toast("A macro needs at least one step"); return@setItems }; list.removeAt(i) }
+                }
+                Macros.update(m) { it.steps = JSONArray().apply { list.forEach { o -> put(o) } } }
+                editSteps(m)
+            }.show()
+        }.setPositiveButton("Done", null).show()
+    }
+
+    private fun scheduleDialog(m: Macros.Macro) {
+        android.app.TimePickerDialog(this, { _, h, mi ->
+            val names = arrayOf("Every day", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun", "Only once (next time)")
+            val keys = listOf("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+            val checked = BooleanArray(names.size)
+            AlertDialog.Builder(this).setTitle("Which days?")
+                .setMultiChoiceItems(names, checked) { _, i, on -> checked[i] = on }
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Save") { _, _ ->
+                    try {
+                        val days = when {
+                            checked[0] -> Schedules.DAYS
+                            else -> keys.filterIndexed { i, _ -> checked[i + 1] }
+                        }
+                        val date = if (days.isEmpty()) {
+                            val c = java.util.Calendar.getInstance()
+                            c.set(java.util.Calendar.HOUR_OF_DAY, h); c.set(java.util.Calendar.MINUTE, mi); c.set(java.util.Calendar.SECOND, 0)
+                            if (c.timeInMillis <= System.currentTimeMillis()) c.add(java.util.Calendar.DAY_OF_YEAR, 1)
+                            SimpleDateFormat("yyyy-MM-dd", Locale.US).format(c.time)
+                        } else ""
+                        Schedules.create(m.id, h, mi, days, date)
+                        toast("Schedule saved")
+                        render()
+                    } catch (e: CmdError) { toast(e.message ?: "Could not save") }
+                }.show()
+        }, 7, 30, true).show()
+    }
+
     private fun loadApps() {
         Thread {
             val pm = packageManager
